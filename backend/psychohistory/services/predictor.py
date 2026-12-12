@@ -1304,7 +1304,14 @@ async def _llm_flat_tree(
     if SCHEMA_ENABLED:
         problems = schema_math.validate_flat_tree(parsed, semantic_depth)
         if problems:
-            print(f"[PREDICT] schema warnings ({len(problems)}): {problems[:3]}")
+            # One line, grouped by kind: at depth 4 this was 274 messages and
+            # the first three told the caller nothing. Missing `level` is
+            # recoverable (grouping falls back to positional order) and is
+            # expected from OpenCode, whose API has no grammar constraint.
+            print(
+                f"[PREDICT] schema warnings ({len(problems)}): "
+                f"{schema_math.summarize_problems(problems)}"
+            )
 
     grouped = _group_events(parsed.get("events", []), semantic_depth)
     flat: dict = {}

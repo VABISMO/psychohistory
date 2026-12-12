@@ -91,6 +91,35 @@ def test_validate_empty_events():
     assert any("empty" in e for e in errs)
 
 
+def test_summarize_groups_by_kind():
+    errors = (
+        [f"event {i}: bad level None" for i in range(81)]
+        + [f"event {i}: missing description" for i in range(81)]
+        + ["event 0: missing name"]
+    )
+    assert S.summarize_problems(errors) == {
+        "bad level": 81,
+        "missing description": 81,
+        "missing name": 1,
+    }
+
+
+def test_summarize_drops_the_offending_value():
+    # "bad level 9" and "bad level None" are the same kind of problem.
+    errors = ["event 0: bad level 9", "event 1: bad level None",
+              "event 2: bad trend 'sideways'"]
+    assert S.summarize_problems(errors) == {"bad level": 2, "bad trend": 1}
+
+
+def test_summarize_counts_every_message():
+    errors = S.validate_flat_tree({"summary": "", "events": "nope"}, 2)
+    assert sum(S.summarize_problems(errors).values()) == len(errors)
+
+
+def test_summarize_is_empty_for_no_problems():
+    assert S.summarize_problems([]) == {}
+
+
 if __name__ == "__main__":
     tests = [
         (name, fn)

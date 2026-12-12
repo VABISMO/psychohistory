@@ -8,7 +8,7 @@ becomes a fallback rather than the main line of defence.
 This module builds that schema from the requested depth and validates a parsed
 response against it, so the caller can log when the constraint was violated.
 """
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 TRENDS = ["rising", "stable", "declining", "volatile"]
 
@@ -123,3 +123,36 @@ def validate_flat_tree(parsed: object, semantic_depth: int) -> List[str]:
         if actors is not None and not isinstance(actors, list):
             errors.append(f"event {i}: actors is not a list")
     return errors
+
+
+# Message fragments that identify a problem kind, longest/most specific first.
+# Kept in step with validate_flat_tree() above: a new message needs an entry
+# here or it lands in "other".
+_PROBLEM_KINDS = (
+    "root is not an object",
+    "summary missing or empty",
+    "events is not a list",
+    "events list is empty",
+    "actors is not a list",
+    "bad level",
+    "bad trend",
+    "missing name",
+    "missing description",
+    "is not an object",
+)
+
+
+def summarize_problems(errors: Sequence[str]) -> Dict[str, int]:
+    """Group validation messages by kind, e.g. ``{"missing description": 81}``.
+
+    validate_flat_tree() emits one line per offending event, which at depth 4
+    is hundreds of near-identical messages — the caller logged the first three
+    and the real pattern was invisible. Returning counts lets the log show
+    "81 missing description" on one line, so a genuine problem reads as a
+    signal instead of noise.
+    """
+    counts: Dict[str, int] = {}
+    for err in errors:
+        kind = next((k for k in _PROBLEM_KINDS if k in err), "other")
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
