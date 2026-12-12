@@ -19,6 +19,14 @@ from . import schema as schema_math
 from . import constraints as constraints_math
 from . import grounding as grounding_math
 from . import llm, ollama_provider
+from .templates import (
+    MONTHS,
+    NEUTRAL_ACTOR,
+    ROOT_DESCS,
+    ROOT_NAMES,
+    TOPIC_DESCS,
+    TOPIC_NAMES,
+)
 
 from .mathutil import clamp01 as _clamp01
 
@@ -253,111 +261,6 @@ def _attach_grounding(event: Event) -> Event:
 # checked for uniqueness across the whole tree.
 # ---------------------------------------------------------------------------
 
-_NEUTRAL_ACTOR = "the incumbent"
-
-_MONTHS = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-]
-
-# Headlines used when a node has no inherited topic (roots and repairs).
-_ROOT_NAMES = {
-    "same": [
-        "Holding course: {actor}",
-        "{actor} keeps the situation stable",
-        "{actor} muddles through",
-        "No break in the status quo with {actor}",
-        "{actor} manages the fallout without changing course",
-        "Stalemate around {actor}",
-    ],
-    "max": [
-        "Breakthrough for {actor}",
-        "{actor} turns the situation around",
-        "{actor} lands the key deal",
-        "The odds shift in {actor}'s favour",
-        "{actor} emerges strengthened",
-        "A clear win for {actor}",
-    ],
-    "min": [
-        "Setback for {actor}",
-        "{actor} loses control",
-        "{actor} is overwhelmed by the backlash",
-        "The situation spirals against {actor}",
-        "{actor} is pushed aside",
-        "Pressure brings {actor} down",
-    ],
-}
-
-_ROOT_DESCS = {
-    "same": [
-        "Nothing structural changes before {date}: {actor} holds the line and the "
-        "outcome stays unresolved.",
-        "{actor} patches the immediate problems without changing course, and the "
-        "consequences only surface by {date}.",
-        "Pressure on {actor} keeps building, but there is no break before {date}.",
-    ],
-    "max": [
-        "{actor} converts the moment into a durable gain, visible by {date}.",
-        "The balance shifts towards {actor}, and the improvement holds into {date}.",
-        "{actor} lands the decisive breakthrough that changes the outlook by {date}.",
-    ],
-    "min": [
-        "{actor} faces the sharpest backlash as the situation deteriorates by {date}.",
-        "Things break down around {actor}, with the worst of the fallout by {date}.",
-        "{actor} is left isolated, and the damage lasts into {date}.",
-    ],
-}
-# Headlines for nodes that inherit a topic from their LLM-written ancestor.
-_TOPIC_NAMES = {
-    "same": [
-        "{actor} at the centre of the {topic} deadlock",
-        "No breakthrough: {topic} drags on with {actor}",
-        "Holding the line: {actor} on the {topic}",
-        "{Topic} drifts on as {actor} avoids a break",
-        "{actor} absorbs the pressure on the {topic}",
-        "Stalemate on the {topic} with {actor} in charge",
-    ],
-    "max": [
-        "Breakthrough: {actor} resolves the {topic}",
-        "{actor} turns the {topic} around",
-        "{Topic} ends in {actor}'s favour",
-        "{actor} lands the deal that settles the {topic}",
-        "{Topic} resolved as {actor} delivers",
-        "The {topic} breaks in {actor}'s favour",
-    ],
-    "min": [
-        "{actor} loses control of the {topic}",
-        "Crisis: the {topic} spirals beyond {actor}",
-        "{actor} is overwhelmed by the {topic}",
-        "The {topic} collapses while {actor} fails to respond",
-        "Backlash against {actor} over the {topic}",
-        "{actor} runs out of options on the {topic}",
-    ],
-}
-
-_TOPIC_DESCS = {
-    "same": [
-        "Nothing structural changes before {date}: pressure on {actor} keeps the "
-        "{topic} unresolved.",
-        "{actor} patches the immediate problems of the {topic}, but the underlying "
-        "position is unchanged by {date}.",
-        "The {topic} drifts on without a decisive break, and the real consequences "
-        "surface by {date}.",
-    ],
-    "max": [
-        "{actor} breaks the {topic} deadlock and locks in the gain by {date}.",
-        "The {topic} resolves in {actor}'s favour, with the benefits clearly "
-        "visible by {date}.",
-        "A deal from {actor} settles the {topic}, and the improvement holds into "
-        "{date}.",
-    ],
-    "min": [
-        "{actor} fails to contain the {topic}, and the worst of the fallout hits "
-        "by {date}.",
-        "The {topic} deteriorates as pressure on {actor} grows by {date}.",
-        "{actor} loses control of the {topic} and the damage lasts into {date}.",
-    ],
-}
 # Capitalised runs of up to three words — candidate real-world names.
 _NAME_SEQ_RE = re.compile(
     r"\b([A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+){0,2})\b"
@@ -499,11 +402,11 @@ def _synthetic_event(
 
     ``seen`` accumulates normalised names so no two nodes in the tree repeat.
     """
-    branch = branch if branch in _TOPIC_NAMES else "same"
+    branch = branch if branch in TOPIC_NAMES else "same"
     use_topic = bool(topic)
-    names = _TOPIC_NAMES[branch] if use_topic else _ROOT_NAMES[branch]
-    descs = _TOPIC_DESCS[branch] if use_topic else _ROOT_DESCS[branch]
-    actors = [a for a in (pool or []) if a] or [_NEUTRAL_ACTOR]
+    names = TOPIC_NAMES[branch] if use_topic else ROOT_NAMES[branch]
+    descs = TOPIC_DESCS[branch] if use_topic else ROOT_DESCS[branch]
+    actors = [a for a in (pool or []) if a] or [NEUTRAL_ACTOR]
     # Keep the topic's original casing: lower-casing it turned proper nouns
     # into "italy"/"sonatrach" mid-sentence. Only a leading article is dropped,
     # matched case-insensitively so "The Gas Deal" still loses its "The".
@@ -514,7 +417,7 @@ def _synthetic_event(
 
     start = len(seen) if seen is not None else random.randint(0, 10 ** 6)
     year = EPOCH_YEAR + level + random.randint(0, max(1, level * 2))
-    date = f"{random.choice(_MONTHS)} {year}"
+    date = f"{random.choice(MONTHS)} {year}"
 
     def fmt(actor: str) -> dict:
         return {
@@ -612,7 +515,7 @@ def _polish_event(
     if not actor and event.actors:
         actor = event.actors[0].name
     if not actor:
-        actor = pool[len(seen) % len(pool)] if pool else _NEUTRAL_ACTOR
+        actor = pool[len(seen) % len(pool)] if pool else NEUTRAL_ACTOR
 
     seed_topic = (topic or "") if bare else (_clean_topic(name) or topic)
     synth = _synthetic_event(
