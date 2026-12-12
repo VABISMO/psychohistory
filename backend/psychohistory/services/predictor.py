@@ -1006,6 +1006,7 @@ async def _llm_flat_tree(
     user_sources: Optional[List[dict]] = None,
     external_facts: Optional[List[str]] = None,
     documents: Optional[List[str]] = None,
+    as_of: Optional[str] = None,
 ) -> Tuple[dict, str, str]:
     """Build the semantic tree with a single LLM call.
 
@@ -1129,7 +1130,13 @@ async def _llm_flat_tree(
 
     user_msg = (
         f"Scenario to project: {prompt}\n"
-        f"Depth: {semantic_depth} levels.\n\n"
+        + (
+            f"Forecast date: {as_of}. Treat this as the present — use only what "
+            "was knowable by then and do not use any later event, result or "
+            "outcome, even if you are aware of it.\n"
+            if as_of else ""
+        )
+        + f"Depth: {semantic_depth} levels.\n\n"
         f"SOURCES PROVIDED BY THE USER — treat as authoritative evidence for this "
         f"scenario and prefer them over generic knowledge:\n{user_block}\n\n"
         f"EXTERNAL DATA (World Bank / IMF / prediction markets) — real figures, "
@@ -1314,6 +1321,7 @@ async def generate_prediction(
     user_sources: Optional[List[dict]] = None,
     external_facts: Optional[List[str]] = None,
     documents: Optional[List[str]] = None,
+    as_of: Optional[str] = None,
 ) -> PredictionResult:
     """Generate a prediction with whichever LLM backend serves ``model``.
 
@@ -1322,6 +1330,10 @@ async def generate_prediction(
     Ollama. Any failure — unreachable service, bad model, malformed output —
     degrades to the deterministic mathematical model so a forecast is always
     returned.
+
+    ``as_of`` is a point-in-time cutoff already applied to ``context`` and
+    ``sources`` by the caller; here it only adds the corresponding instruction
+    to the prompt, so the model does not answer from memory of what happened.
     """
     try:
         models = _get_available_models()
@@ -1335,7 +1347,7 @@ async def generate_prediction(
 
         flat, summary, answered_by = await _llm_flat_tree(
             prompt, depth, context, model, constraints, user_sources,
-            external_facts, documents,
+            external_facts, documents, as_of,
         )
         graph_nodes = _assemble_tree(flat, depth, prompt, documents)
         _apply_coupling(graph_nodes)

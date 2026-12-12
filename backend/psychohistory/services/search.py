@@ -176,6 +176,7 @@ async def _google_news_items(query: str, limit: int = 8) -> List[dict]:
                 "url": link,
                 "snippet": " · ".join(x for x in [source, pub] if x),
                 "source": "NEWS" + (f" · {source}" if source else ""),
+                "published_at": web.parse_rss_date(pub),
             })
         return out
     except Exception as e:
@@ -183,9 +184,44 @@ async def _google_news_items(query: str, limit: int = 8) -> List[dict]:
         return []
 
 
-async def _google_news(query: str, limit: int = 8) -> List[str]:
+def filter_as_of(items: List[dict], as_of: Optional[str]) -> List[dict]:
+    """Keep only evidence that was publishable on or before ``as_of``.
+
+    This is the contamination guard for point-in-time backtests. Two rules:
+
+    * anything published **after** the cutoff is dropped — a 2026 article about
+      a 2019 election states the outcome, so letting it through would turn a
+      forecast into a recall exercise;
+    * anything **undated** is dropped too, because a source whose publication
+      date we cannot establish is exactly as likely to have been written after
+      the fact as before (Wikipedia and the curated data feeds are the usual
+      offenders).
+
+    ``user`` sources are exempt: a URL the caller supplied explicitly is their
+    own evidence and was chosen deliberately, not something we went and found.
+
+    Returns the input unchanged when ``as_of`` is falsy, so ordinary
+    predictions keep every source they have today.
+    """
+    if not as_of:
+        return items
+    cutoff = as_of.strip()
+    kept: List[dict] = []
+    for it in items:
+        if (it.get("source") or "").strip().upper() == "USER":
+            kept.append(it)
+            continue
+        published = (it.get("published_at") or "").strip()
+        if published and published <= cutoff:
+            kept.append(it)
+    return kept
+
+
+async def _google_news(query: str, limit: int = 8,
+                       as_of: Optional[str] = None) -> List[str]:
+    items = filter_as_of(await _google_news_items(query, limit), as_of)
     out = []
-    for it in await _google_news_items(query, limit):
+    for it in items:
         extra = it["snippet"]
         out.append(f"NEWS: {it['title']}" + (f" ({extra})" if extra else ""))
     return out
@@ -233,7 +269,13 @@ async def _wikipedia_items(query: str, limit: int = 3, lang: str = "es") -> List
         return []
 
 
-async def _wikipedia(query: str, limit: int = 3, lang: str = "es") -> List[str]:
+async def _wikipedia(query: str, limit: int = 3, lang: str = "es",
+                     as_of: Optional[str] = None) -> List[str]:
+    # Encyclopedic pages carry no publication date, so under a point-in-time
+    # cutoff they are indistinguishable from pages written after the outcome.
+    # Dropping them is the conservative choice: less context, no leak.
+    if as_of:
+        return []
     out = []
     for it in await _wikipedia_items(query, limit, lang):
         title = it["title"].split(" (")[0]
@@ -241,23 +283,29 @@ async def _wikipedia(query: str, limit: int = 3, lang: str = "es") -> List[str]:
     return out
 
 
-async def retrieve_context(prompt: str, max_results: int = 10) -> List[str]:
+async def retrieve_context(prompt: str, max_results: int = 10,
+                           as_of: Optional[str] = None) -> List[str]:
     """
     Retrieve real context from the internet: recent news + encyclopedia + curated
     macro sources. Everything is injected into the LLM to ground the predictions.
+
+    ``as_of`` switches on point-in-time mode: only evidence published on or
+    before that ISO date survives (see :func:`filter_as_of`). Encyclopedic
+    context is dropped entirely in that mode because it is undated.
     """
     q = await generate_search_query(prompt)
     user_urls = _extract_urls(prompt)
-    print(f"[SEARCH] Retrieving context for: '{q}' (user_urls={len(user_urls)})")
+    print(f"[SEARCH] Retrieving context for: '{q}' (user_urls={len(user_urls)}"
+          + (f", as_of={as_of}" if as_of else "") + ")")
 
     # Fetch user-provided URLs directly — they are the highest-signal source.
     user_pages_task = web.read_pages(
         [{"url": u} for u in user_urls], limit=len(user_urls) or 1, max_chars=2000
     ) if user_urls else asyncio.sleep(0, result=[])
 
-    news_task = _google_news(q)
-    wiki_es_task = _wikipedia(q, lang="es")
-    wiki_en_task = _wikipedia(q, lang="en")
+    news_task = _google_news(q, as_of=as_of)
+    wiki_es_task = _wikipedia(q, lang="es", as_of=as_of)
+    wiki_en_task = _wikipedia(q, lang="en", as_of=as_of)
     user_pages, news, wiki_es, wiki_en = await asyncio.gather(
         user_pages_task, news_task, wiki_es_task, wiki_en_task
     )
@@ -306,11 +354,15 @@ def _dedupe_sources(items: List[dict]) -> List[dict]:
     return out
 
 
-async def retrieve_sources(prompt: str, max_results: int = 16) -> List[dict]:
+async def retrieve_sources(prompt: str, max_results: int = 16,
+                           as_of: Optional[str] = None) -> List[dict]:
     """Retrieve structured evidence sources (title, url, snippet, source).
 
     Same live sources as :func:`retrieve_context` but returned as records so the
     API can surface per-event citations (ROADMAP section E). Deduped by URL.
+
+    ``as_of`` applies the point-in-time filter (:func:`filter_as_of`) so a
+    retrospective run cannot see evidence published after the cutoff.
     """
     q = await generate_search_query(prompt)
     user_urls = _extract_urls(prompt)
@@ -343,6 +395,10 @@ async def retrieve_sources(prompt: str, max_results: int = 16) -> List[dict]:
         + bing_news_items + bing_web_items + news_items
         + wiki_es_items + wiki_en_items + external_items
     )
+    if as_of:
+        before = len(items)
+        items = filter_as_of(items, as_of)
+        print(f"[SEARCH] point-in-time as_of={as_of}: kept {len(items)}/{before} sources")
     # Rank by keyword overlap with the scenario, then actually open the top
     # pages and replace their snippets with the readable article text.
     qwords = set(_keywords(q))

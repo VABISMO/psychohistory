@@ -16,6 +16,7 @@ import html as _html
 import re
 import time
 import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -143,6 +144,24 @@ def is_fetchable(url: str) -> bool:
     return "news.google.com" not in url
 
 
+def parse_rss_date(value: Optional[str]) -> str:
+    """RFC-822 publication date -> ISO ``YYYY-MM-DD``; ``""`` if unparseable.
+
+    Kept separate from ``retrieved_at`` on purpose: a point-in-time forecast
+    must be able to ask "what was knowable on this date", and evidence whose
+    publication date we cannot establish cannot answer that question.
+    """
+    if not value:
+        return ""
+    try:
+        dt = parsedate_to_datetime(str(value).strip())
+    except (TypeError, ValueError, IndexError):
+        return ""
+    if dt is None:
+        return ""
+    return dt.date().isoformat()
+
+
 def parse_bing_rss(xml_text: str, label: str = "WEB", limit: int = 8) -> List[dict]:
     """Parse a Bing RSS feed into source records with real publisher URLs."""
     out: List[dict] = []
@@ -166,6 +185,7 @@ def parse_bing_rss(xml_text: str, label: str = "WEB", limit: int = 8) -> List[di
             "url": link,
             "snippet": desc[:300],
             "source": f"{label} · {dom}" if dom else label,
+            "published_at": parse_rss_date(item.findtext("pubDate")),
         })
     return out
 

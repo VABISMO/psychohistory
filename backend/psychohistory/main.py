@@ -59,6 +59,10 @@ class PredictionRequest(BaseModel):
     # the UI's dropdown and from whatever the machine actually has installed.
     prediction_depth: int = 2  # matches the frontend slider's initial value
     model: Optional[str] = None
+    # Point-in-time cutoff (ISO date). When set, only evidence published on or
+    # before it is retrieved, so a retrospective run cannot see the outcome.
+    # None (the default) means "as of now" — every source is fair game.
+    as_of: Optional[str] = None
     extra_sources: List[UserSourceInput] = Field(default_factory=list)
 
 
@@ -161,10 +165,16 @@ async def predict(request: PredictionRequest):
 
         user_sources = _normalize_user_sources(request.extra_sources)
         context, constraints, sources, macro = await _asyncio.gather(
-            retrieve_context(request.prompt),
+            retrieve_context(request.prompt, as_of=request.as_of),
+            # Institutional caps (chamber sizes, legal maxima) are timeless
+            # facts rather than outcomes, so they survive a cutoff.
             retrieve_constraints(request.prompt),
-            retrieve_sources(request.prompt),
-            macro_sources(request.prompt),
+            retrieve_sources(request.prompt, as_of=request.as_of),
+            # Macro figures are year-stamped statistics published after the
+            # fact — "GDP grew 2.4% in 2019" answers the question. Dropped
+            # under a cutoff rather than risking the leak.
+            macro_sources(request.prompt) if not request.as_of
+            else _asyncio.sleep(0, result=[]),
         )
         # User-provided sources lead, then macro (World Bank/IMF) records, then
         # the freshly retrieved ones — all first-class evidence.
@@ -186,6 +196,7 @@ async def predict(request: PredictionRequest):
             user_sources=user_sources,
             external_facts=render_facts(macro),
             documents=documents,
+            as_of=request.as_of,
         )
         await save_prediction(result)
         return {"status": "success", "data": result.model_dump()}

@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from psychohistory.services.search import (
     chunk_text,
     dedup_and_rerank,
+    filter_as_of,
     _keywords,
     _normalize_key,
     _has_number,
@@ -76,6 +77,50 @@ def test_rerank_limit():
 def test_has_number():
     assert _has_number("wins 176 seats") is True
     assert _has_number("no digits here") is False
+
+
+def _src(published, source="NEWS"):
+    return {"title": "t", "url": "https://x.example/a", "published_at": published,
+            "source": source}
+
+
+def test_filter_as_of_keeps_evidence_from_on_or_before_the_cutoff():
+    items = [_src("2018-06-01"), _src("2019-01-01"), _src("2019-06-01")]
+    kept = filter_as_of(items, "2019-01-01")
+    assert [i["published_at"] for i in kept] == ["2018-06-01", "2019-01-01"]
+
+
+def test_filter_as_of_drops_everything_published_after_the_cutoff():
+    # The whole point: a later article states the outcome, so letting it
+    # through would turn a forecast into a recall exercise.
+    items = [_src("2020-01-01"), _src("2026-05-04")]
+    assert filter_as_of(items, "2019-01-01") == []
+
+
+def test_filter_as_of_drops_undated_sources():
+    # An undated page is as likely to have been written after the fact as
+    # before, so it cannot be trusted under a cutoff.
+    items = [_src(""), _src(None)]
+    assert filter_as_of(items, "2019-01-01") == []
+
+
+def test_filter_as_of_keeps_explicit_user_sources():
+    # A URL the caller supplied is their own evidence, chosen deliberately.
+    items = [_src("", source="USER"), _src("2026-01-01", source="USER")]
+    assert len(filter_as_of(items, "2019-01-01")) == 2
+
+
+def test_filter_as_of_is_a_noop_without_a_cutoff():
+    # Ordinary predictions keep every source they have today.
+    items = [_src("2026-05-04"), _src("")]
+    assert filter_as_of(items, None) == items
+    assert filter_as_of(items, "") == items
+
+
+def test_filter_as_of_does_not_mutate_the_input():
+    items = [_src("2026-01-01"), _src("2018-01-01")]
+    filter_as_of(items, "2019-01-01")
+    assert len(items) == 2
 
 
 if __name__ == "__main__":
