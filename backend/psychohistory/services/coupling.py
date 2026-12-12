@@ -46,11 +46,10 @@ a tolerance (seats, votes, budgets), so the tree cannot emit impossible numbers.
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .mathutil import clamp01 as _clamp01
+
 _EPS = 1e-12
 
-
-def _clamp01(x: float) -> float:
-    return max(0.0, min(1.0, float(x)))
 
 
 # Coupling strength per branch: continuation co-moves mildly, the optimistic

@@ -12,6 +12,12 @@ from typing import Dict, List, Optional
 
 TRENDS = ["rising", "stable", "declining", "volatile"]
 
+# Accepted range for an event's year. Shared with predictor, which validates
+# what the model actually emitted against the same bounds: two independent
+# ranges meant a year the schema allowed could still be rejected downstream.
+YEAR_MIN = 2000
+YEAR_MAX = 2200
+
 
 def build_tree_schema(semantic_depth: int, include_actors: bool = True) -> Dict:
     """JSON schema for the flat tree: a summary + a list of events.
@@ -49,7 +55,7 @@ def build_tree_schema(semantic_depth: int, include_actors: bool = True) -> Dict:
         "magnitude": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "trend": {"type": "string", "enum": TRENDS},
         "radiant": {"type": "boolean"},
-        "year": {"type": "integer", "minimum": 2000, "maximum": 2200},
+        "year": {"type": "integer", "minimum": YEAR_MIN, "maximum": YEAR_MAX},
         "date": {"type": "string"},
         "duration": {"type": "string"},
     }

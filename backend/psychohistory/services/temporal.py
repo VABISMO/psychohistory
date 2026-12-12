@@ -103,6 +103,8 @@ documented and intended to be *calibrated by backtesting* (see
 import math
 from typing import Dict, List, Optional, Sequence
 
+from .mathutil import clamp as _clamp
+
 _EPS = 1e-9
 
 # --- trend -> hazard shape k -------------------------------------------------
@@ -121,10 +123,6 @@ TAIL_ALPHA_BY_TREND: Dict[str, float] = {
     "declining": 3.5,
     "volatile": 2.0,   # heavy tail, borderline infinite variance
 }
-
-
-def _clamp(x: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, x))
 
 
 # ---------------------------------------------------------------------------

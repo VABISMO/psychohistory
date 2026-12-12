@@ -6,6 +6,7 @@ import random
 import re
 import uuid
 import time
+from datetime import date
 from typing import List, Optional, Tuple
 from ..models import PredictionResult, PredictionNode, Event, TemporalInfo, Actor, Citation
 from ..config_db import coll
@@ -19,6 +20,8 @@ from . import constraints as constraints_math
 from . import grounding as grounding_math
 from . import llm, ollama_provider
 
+from .mathutil import clamp01 as _clamp01
+
 # Inference backend selection lives in services/llm.py: it owns registration
 # order, routing and the default model, so the API request default, the UI
 # dropdown and the search layer cannot drift apart. Re-exported here because
@@ -28,7 +31,12 @@ LLM_PROVIDER = llm.PROVIDER_MODE
 # ROADMAP section A: temporal / rare-event enrichment. Additive and flag-gated;
 # set PSYCHO_TEMPORAL=0 to disable and restore the exact previous behaviour.
 TEMPORAL_ENABLED = os.getenv("PSYCHO_TEMPORAL", "1").lower() not in ("0", "false", "no", "off")
-EPOCH_YEAR = 2026
+
+# Anchor for synthetic timelines and for "how far from now" horizons. Derived
+# from the clock instead of written down, so the engine does not quietly start
+# emitting a stale year once the calendar rolls over. The accepted range lives
+# in schema.py alongside the JSON-schema bound it must agree with.
+EPOCH_YEAR = date.today().year
 
 # When enabled, a child's probability is conditioned on its parent's (section C).
 COUPLING_ENABLED = os.getenv("PSYCHO_COUPLING", "1").lower() not in ("0", "false", "no", "off")
@@ -821,9 +829,6 @@ def generate_prediction_fallback(prompt: str, depth: int, context: List[str], so
     )
 
 
-def _clamp01(x: float) -> float:
-    return max(0.0, min(1.0, x))
-
 
 def _normalize_scale(value, default: float = 0.5) -> float:
     """Normalize magnitudes that may come in 0-1, 0-10 or 0-100."""
@@ -891,13 +896,18 @@ def _normalize_bool(value) -> bool:
 
 
 def _normalize_year(value, depth: int) -> int:
+    """Accept a plausible model-emitted year, else  ``depth`` years from now.
+
+    Validated against the same bounds as the JSON schema (schema.YEAR_MIN..MAX)
+    so a year that passes schema validation is never silently replaced here.
+    """
     try:
         y = int(float(value))
-        if 2020 <= y <= 2200:
+        if schema_math.YEAR_MIN <= y <= schema_math.YEAR_MAX:
             return y
     except (TypeError, ValueError):
         pass
-    return 2026 + depth
+    return EPOCH_YEAR + depth
 
 
 def _brace_extract_objects(text: str) -> list:
