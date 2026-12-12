@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from .config_db import coll
 from .services.search import retrieve_context, retrieve_constraints, retrieve_sources
 from .services.datasources import macro_sources, render_facts
-from .services.predictor import generate_prediction_ollama, save_prediction
+from .services.predictor import generate_prediction, save_prediction
 from .services.limiter import general_limiter, predict_limiter
 
 app = FastAPI(title="Psychohistory · Future Graph Dynamics API")
@@ -90,7 +90,20 @@ def read_root():
 
 @app.get("/models")
 async def list_models():
-    from .services.predictor import _get_available_models, _pick_model
+    """Models from every enabled backend, best candidate first.
+
+    OpenCode contributes namespaced ``"<provider>/<model>"`` identifiers and
+    Ollama its bare tags, so the client can hand any entry straight back as
+    ``model`` on ``POST /predict``. Credentials never leave the machine: this
+    only reports identifiers and availability.
+    """
+    from .services import opencode_provider
+    from .services.predictor import (
+        LLM_PROVIDER,
+        _get_available_models,
+        _is_opencode_model,
+        _pick_model,
+    )
 
     models = _get_available_models()
     if models:
@@ -98,7 +111,19 @@ async def list_models():
         ordered = [best] + [m for m in models if m != best]
     else:
         ordered = []
-    return {"models": ordered, "default": ordered[0] if ordered else None, "ollama_available": len(models) > 0}
+
+    # Single partition pass: _is_opencode_model() is cheap after the
+    # catalogue refresh above, but calling it once per model keeps the
+    # endpoint O(n) and guarantees both flags describe the same list.
+    is_opencode = [_is_opencode_model(m) for m in ordered]
+    return {
+        "models": ordered,
+        "default": ordered[0] if ordered else None,
+        "ollama_available": any(not flag for flag in is_opencode),
+        "opencode_available": any(is_opencode),
+        "opencode": opencode_provider.service_summary(),
+        "provider": LLM_PROVIDER,
+    }
 
 
 @app.post("/predict")
@@ -128,7 +153,7 @@ async def predict(request: PredictionRequest):
             for s in sources
             if (s.get("snippet") or "").strip()
         ][:8]
-        result = await generate_prediction_ollama(
+        result = await generate_prediction(
             prompt=request.prompt,
             depth=depth,
             context=context,

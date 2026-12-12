@@ -102,7 +102,7 @@ def test_prediction_result_includes_user_sources():
             [UserSourceInput(title="Private poll", text="incumbent leads")]
         )
         result = asyncio.run(
-            P.generate_prediction_ollama(
+            P.generate_prediction(
                 prompt="Spain snap election 29 November 2026",
                 depth=1,
                 context=["USER SCENARIO: test"],
