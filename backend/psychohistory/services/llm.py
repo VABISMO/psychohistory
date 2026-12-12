@@ -239,10 +239,15 @@ async def generate(
         instruction = opencode_provider.build_prompt(system, prompt)
         # A slow default gets only a short probe so it cannot spend the whole
         # tree-sized budget and leave the fallback none.
+        # Sized from measurement, not guesswork: GLM-5.3 needed ~335s to emit a
+        # 120-event tree while the old 3s/node budget allowed 360s — five
+        # seconds of margin, which is why runs were failing and dropping to the
+        # mathematical model. 5s/node gives real headroom without letting a
+        # stalled provider hold the request open indefinitely.
         budget = timeout
         if budget is None:
             nodes = tree_nodes or 12
-            budget = max(opencode_provider.GENERATION_TIMEOUT, nodes * 3)
+            budget = max(opencode_provider.GENERATION_TIMEOUT, nodes * 5)
         try:
             text, answered = await opencode_provider.generate_with_fallback(
                 instruction,
