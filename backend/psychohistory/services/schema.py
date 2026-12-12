@@ -18,6 +18,15 @@ TRENDS = ["rising", "stable", "declining", "volatile"]
 YEAR_MIN = 2000
 YEAR_MAX = 2200
 
+# Field length caps, applied where records are built rather than in the schema
+# above. A maxLength constraint would make grammar-constrained decoding *fail*
+# on an over-long value instead of truncating it, so the enforcement point is
+# the call site — with one named value each instead of a bare slice repeated
+# across modules.
+TITLE_MAX = 200        # headline / citation title
+DESCRIPTION_MAX = 600  # event body, page excerpt handed to the model
+SNIPPET_MAX = 300      # citation snippet, one-line fact
+
 
 def build_tree_schema(semantic_depth: int, include_actors: bool = True) -> Dict:
     """JSON schema for the flat tree: a summary + a list of events.

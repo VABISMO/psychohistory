@@ -520,7 +520,7 @@ def _synthetic_event(
         candidate = names[ni].format(**fmt(actors[ai])).strip()[:110].strip()
         if seen is None or _norm_name(candidate) not in seen:
             name = candidate
-            desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:600]
+            desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:schema_math.DESCRIPTION_MAX]
             actor_name = actors[ai]
             break
 
@@ -533,7 +533,7 @@ def _synthetic_event(
         while seen is not None and _norm_name(name) in seen:
             marker += 1
             name = f"{base} ({year} #{marker})"
-        desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:600]
+        desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:schema_math.DESCRIPTION_MAX]
         actor_name = actors[ai]
 
     if seen is not None:
@@ -1035,8 +1035,8 @@ def _build_event_from_raw(raw: dict, prompt: str, index: int, depth: int) -> Eve
     if not date:
         date = str(year)
     return Event(
-        name=str(name)[:200],
-        description=str(description)[:600],
+        name=str(name)[:schema_math.TITLE_MAX],
+        description=str(description)[:schema_math.DESCRIPTION_MAX],
         probability=_normalize_scale(raw.get("probability") or raw.get("probabilidad"), 0.5),
         magnitude=_normalize_scale(raw.get("magnitude") or raw.get("magnitud"), 0.5),
         trend=_normalize_trend(raw.get("trend") or raw.get("tendencia")),

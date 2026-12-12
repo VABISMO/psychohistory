@@ -9,6 +9,7 @@ from .services.search import retrieve_context, retrieve_constraints, retrieve_so
 from .services.datasources import macro_sources, render_facts
 from .services.predictor import generate_prediction, save_prediction
 from .services.limiter import general_limiter, predict_limiter
+from .services.schema import SNIPPET_MAX, TITLE_MAX
 
 app = FastAPI(title="Psychohistory · Future Graph Dynamics API")
 
@@ -78,9 +79,9 @@ def _normalize_user_sources(items: List[UserSourceInput]) -> List[dict]:
         if not title:
             title = (url or text)[:80]
         out.append({
-            "title": title[:200],
+            "title": title[:TITLE_MAX],
             "url": url[:500],
-            "snippet": text[:300],
+            "snippet": text[:SNIPPET_MAX],
             "source": "USER",
         })
     return out[:20]
