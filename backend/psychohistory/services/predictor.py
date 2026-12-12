@@ -1202,7 +1202,12 @@ def _group_events(raw_events: list, semantic_depth: int) -> dict:
     return flat
 
 
-SEMANTIC_MAX_DEPTH = 2
+# Levels the LLM writes itself; deeper nodes are filled by the templates below.
+# Raising this trades latency for variety: at depth 4 the model writes
+# 3+9+27+81 = 120 events instead of 12, which is what removes the formulaic,
+# repeated feel from the deep branches. Levels past this are still templated,
+# so the cap only matters for depth > SEMANTIC_MAX_DEPTH.
+SEMANTIC_MAX_DEPTH = 4
 
 
 async def _llm_flat_tree(
@@ -1245,8 +1250,14 @@ async def _llm_flat_tree(
     doc_lines = [c.strip()[:600] for c in (documents or [])[:6] if c and c.strip()]
     doc_block = "\n".join(f"- {c}" for c in doc_lines) if doc_lines else "(none available)"
 
-    n1 = 3 ** 1
-    n2 = 3 ** 2
+    # Per-level event counts (3^1, 3^2, ...) for the levels the LLM writes.
+    # Kept as a list so the prompt scales to any semantic depth instead of
+    # hard-coding the two-level case.
+    level_counts = [3 ** lvl for lvl in range(1, semantic_depth + 1)]
+    total_nodes = sum(level_counts)
+    levels_sentence = ", ".join(
+        f'{c} events with "level": {lvl}' for lvl, c in enumerate(level_counts, 1)
+    )
     actors_field = (
         ', "actors": [{"name": "...", "role": "leader", "influence": 0.7, '
         '"age": 62, "tenure_years": 4}]'
@@ -1278,14 +1289,14 @@ async def _llm_flat_tree(
         "Output schema (exactly these keys):\n"
         f"{schema_hint}\n\n"
         "The \"events\" array is FLAT and in order. It must contain EXACTLY "
-        f"{n1} events with \"level\": 1, followed by {n2} events with \"level\": 2.\n"
+        f"{levels_sentence}.\n"
         "Structure grouping:\n"
         "- The 3 level-1 events are independent base scenarios: "
         "[continuation, HIGHEST-probability, LOWEST-probability].\n"
-        "- The 9 level-2 events come grouped in threes: the first 3 derive from "
-        "level-1 event 1, the next 3 from level-1 event 2, the last 3 from level-1 "
-        "event 3. Within each group of 3 the order is "
-        "[continuation, HIGHEST, LOWEST].\n\n"
+        "- Every deeper level comes grouped in threes: each group of 3 derives "
+        "from one event of the level directly above it, in the order "
+        "[continuation, HIGHEST, LOWEST]. Deeper events must be concrete "
+        "consequences of their parent, not restatements of it.\n\n"
         "CONTENT RULES (critical):\n"
         "- Write everything in ENGLISH.\n"
         "- Name REAL, verifiable actors: political parties, leaders, governments, "
@@ -1341,13 +1352,14 @@ async def _llm_flat_tree(
         f"Real retrieved context (current news/data):\n{context_str}\n\n"
         f"REAL-WORLD LIMITS, TOTALS AND RECORDS fetched from the web — OBEY AS HARD CAPS:\n"
         f"{limits_block}\n\n"
-        f"Return exactly {n1 + n2} events: {n1} with level 1, {n2} with level 2, "
+        f"Return exactly {total_nodes} events ({levels_sentence}), "
         "plus the \"summary\" paragraph. Base the events on the context and keep every "
         "number within the limits above. Name who wins and the societal consequences."
     )
 
-    total_nodes = sum(3 ** l for l in range(1, semantic_depth + 1))
-    num_predict = min(1500, max(900, total_nodes * 110))
+    # Output budget must scale with the tree: the old 1500-token cap only ever
+    # covered the 12-event case, so deeper trees were silently truncated.
+    num_predict = min(16000, max(900, total_nodes * 110))
 
     # ROADMAP section F: constrain the decoder with a JSON schema so output is
     # valid by construction; the salvage parser stays as a fallback.
@@ -1396,8 +1408,14 @@ async def _llm_flat_tree(
         # system prompt into the single instruction block and rely on the
         # schema hint already present in it plus the salvage parser below.
         prompt = opencode_provider.build_prompt(system_prompt, user_msg)
+        # The per-attempt budget must grow with the tree: a depth-4 request is
+        # ~120 events and several thousand tokens, far past the 60s default,
+        # and hitting the timeout would needlessly drop us to the fallback.
+        budget = max(opencode_provider.GENERATION_TIMEOUT, total_nodes * 3)
         raw, answered = await opencode_provider.generate_with_fallback(
-            prompt, model_refs=opencode_provider.model_candidates(model)
+            prompt,
+            model_refs=opencode_provider.model_candidates(model),
+            timeout=budget,
         )
         if answered != used_model["ref"]:
             print(
