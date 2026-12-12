@@ -28,6 +28,18 @@ from .mathutil import clamp01 as _clamp01
 # main.py and the tuning docs refer to it by this name.
 LLM_PROVIDER = llm.PROVIDER_MODE
 
+
+def _env_number(name: str, default: float) -> float:
+    """Read a numeric setting, falling back when it is unset or malformed.
+
+    A typo in .env must not crash the app at import time, so anything that does
+    not parse as a number silently becomes the documented default.
+    """
+    try:
+        return float(os.getenv(name, ""))
+    except (TypeError, ValueError):
+        return default
+
 # ROADMAP section A: temporal / rare-event enrichment. Additive and flag-gated;
 # set PSYCHO_TEMPORAL=0 to disable and restore the exact previous behaviour.
 TEMPORAL_ENABLED = os.getenv("PSYCHO_TEMPORAL", "1").lower() not in ("0", "false", "no", "off")
@@ -44,11 +56,11 @@ COUPLING_ENABLED = os.getenv("PSYCHO_COUPLING", "1").lower() not in ("0", "false
 # ROADMAP section B: named actors parsed from the model and their leverage used
 # to nudge branch probabilities. Set PSYCHO_ACTORS=0 for the previous behaviour.
 ACTORS_ENABLED = os.getenv("PSYCHO_ACTORS", "1").lower() not in ("0", "false", "no", "off")
-ACTOR_SHIFT_STRENGTH = 0.5
+ACTOR_SHIFT_STRENGTH = _env_number("PSYCHO_ACTOR_SHIFT", 0.5)
 
 # ROADMAP section D: a Beta credible interval around each event's probability.
 UNCERTAINTY_ENABLED = os.getenv("PSYCHO_UNCERTAINTY", "1").lower() not in ("0", "false", "no", "off")
-UNCERTAINTY_STRENGTH = 6.0
+UNCERTAINTY_STRENGTH = _env_number("PSYCHO_UNCERTAINTY_STRENGTH", 6.0)
 
 # ROADMAP section F: constrain decoding with a JSON schema (Ollama structured
 # outputs). PSYCHO_SCHEMA=0 falls back to the plain "json" format.
@@ -1079,7 +1091,7 @@ def _group_events(raw_events: list, semantic_depth: int) -> dict:
 # 3+9+27+81 = 120 events instead of 12, which is what removes the formulaic,
 # repeated feel from the deep branches. Levels past this are still templated,
 # so the cap only matters for depth > SEMANTIC_MAX_DEPTH.
-SEMANTIC_MAX_DEPTH = 4
+SEMANTIC_MAX_DEPTH = int(_env_number("PSYCHO_SEMANTIC_MAX_DEPTH", 4))
 
 
 async def _llm_flat_tree(

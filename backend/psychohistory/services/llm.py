@@ -139,6 +139,28 @@ def owns(model: str) -> str:
     return "opencode" if is_opencode_model(model) else "ollama"
 
 
+def backend_status() -> Dict[str, bool]:
+    """Which registered backends answer right now.
+
+    Backs GET /health so a probe can tell "process is up" from "able to
+    forecast", without the API layer reaching into either adapter's internals.
+    An unreachable backend reports False rather than raising: this is a
+    diagnostic, and one dead backend must not take the health check down.
+    """
+    status = {"opencode": False, "ollama": False}
+    if _uses_opencode():
+        try:
+            status["opencode"] = bool(opencode_provider.is_available())
+        except Exception:
+            pass
+    if _uses_ollama():
+        try:
+            status["ollama"] = bool(ollama_provider.is_available())
+        except Exception:
+            pass
+    return status
+
+
 # --- model choice ------------------------------------------------------------
 
 def default_model(available: Optional[List[str]] = None) -> Optional[str]:

@@ -101,22 +101,13 @@ def health():
     was up. Reports which inference backends are reachable so a probe can
     distinguish "up but unable to forecast" from "up and ready".
     """
-    from .services import opencode_provider
-    from .services.predictor import _ollama_models
+    from .services import llm
 
-    opencode = opencode_provider.service_summary()
-    try:
-        ollama = bool(_ollama_models())
-    except Exception:
-        ollama = False
-    ready = bool(opencode.get("available")) or ollama
+    backends = llm.backend_status()
     return {
         "status": "online",
-        "ready": ready,
-        "backends": {
-            "opencode": bool(opencode.get("available")),
-            "ollama": ollama,
-        },
+        "ready": any(backends.values()),
+        "backends": backends,
     }
 
 
@@ -200,6 +191,55 @@ async def predict(request: PredictionRequest):
         return {"status": "success", "data": result.model_dump()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error generating prediction: {str(e)}")
+
+
+@app.get("/v1/models")
+def openai_models():
+    """OpenAI-shaped model listing, for clients that discover by convention.
+
+    Probed by tooling that speaks the OpenAI protocol (110 requests in the log
+    before this existed, all 404, all paired with ``/health``). Discovery only:
+    ``POST /v1/chat/completions`` is deliberately not implemented, so a client
+    that expects a full chat surface gets a clear error here rather than a
+    confusing 404 later. Use ``POST /predict`` for generation.
+    """
+    from .services import llm
+
+    data = [
+        {
+            "id": ref,
+            "object": "model",
+            "created": 0,
+            "owned_by": ref.split("/", 1)[0] if "/" in ref else "ollama",
+        }
+        for ref in llm.available_models()
+    ]
+    return {"object": "list", "data": data}
+
+
+@app.post("/v1/chat/completions")
+def openai_chat_not_supported():
+    """Explicit refusal rather than a bare 404.
+
+    A client that discovered this server via ``/v1/models`` would otherwise
+    proceed to chat and fail with an unexplained 404. The forecast endpoint has
+    a different contract (a whole scenario in, a branching tree out), so it is
+    not mapped onto the chat shape.
+    """
+    return JSONResponse(
+        status_code=501,
+        content={
+            "error": {
+                "message": (
+                    "This server exposes model discovery only. "
+                    "POST /v1/chat/completions is not implemented; "
+                    "generate forecasts with POST /predict."
+                ),
+                "type": "not_implemented",
+                "code": "chat_not_supported",
+            }
+        },
+    )
 
 
 @app.get("/predictions")
