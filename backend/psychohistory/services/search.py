@@ -9,13 +9,16 @@ from urllib.parse import quote, quote_plus
 import httpx
 
 from . import datasources
+from . import llm
 from . import web
 
 # How many of the top-ranked source pages to actually download and read.
 READ_PAGES = 5
 
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-QUERY_MODEL = os.getenv("PSYCHO_QUERY_MODEL", "llama3")
+# Search-query generation goes through the same backend as everything else
+# (services/llm.py), so it follows PSYCHO_LLM_PROVIDER. Set PSYCHO_QUERY_MODEL
+# to pin one model instead of taking the provider default.
+QUERY_MODEL = os.getenv("PSYCHO_QUERY_MODEL") or None
 
 # ---------------------------------------------------------------------------
 # URL extraction from the user's prompt
@@ -53,35 +56,43 @@ _QUERY_CACHE: dict = {}
 _QUERY_CACHE_TTL = 300.0
 
 
-async def _ollama_generate(prompt: str, system: str = "", num_predict: int = 40,
-                           temperature: float = 0.1) -> Optional[str]:
-    """Lightweight Ollama call. Returns the raw response text or None."""
-    payload = {
-        "model": QUERY_MODEL,
-        "prompt": prompt,
-        "stream": False,
-        "keep_alive": "5m",
-        "options": {
-            "temperature": temperature,
-            "num_predict": num_predict,
-            "num_ctx": 1024,
-            "num_thread": 6,
-        },
-    }
-    if system:
-        payload["system"] = system
+async def _llm_generate(prompt: str, system: str = "", num_predict: int = 40,
+                        temperature: float = 0.1) -> Optional[str]:
+    """One short completion for query rewriting, or None on any failure.
+
+    Routed through :func:`llm.generate` so it honours ``PSYCHO_LLM_PROVIDER``.
+    It used to post to Ollama directly and ignore that setting entirely, which
+    meant query generation silently degraded to the naive fallback below
+    whenever Ollama was down — even with OpenCode perfectly healthy.
+
+    Failure is deliberately swallowed: a worse search query is an acceptable
+    outcome, a failed prediction is not, and the caller always has a fallback.
+    """
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(f"{OLLAMA_HOST}/api/generate", json=payload)
-            resp.raise_for_status()
-            return (resp.json().get("response") or "").strip()
+        text, _ = await llm.generate(
+            prompt,
+            QUERY_MODEL,
+            system=system or None,
+            options={
+                "num_predict": num_predict,
+                "temperature": temperature,
+                "num_ctx": 1024,
+                "num_thread": 6,
+            },
+            timeout=30.0,
+        )
+        return text.strip()
     except Exception as e:
-        print(f"[SEARCH] Ollama query-gen failed: {type(e).__name__}")
+        print(f"[SEARCH] query-gen failed: {type(e).__name__}")
         return None
 
 
 def _fallback_query(prompt: str) -> str:
-    """Naive fallback: strip URLs, collapse whitespace. Used when Ollama is down."""
+    """Naive fallback: strip URLs, collapse whitespace.
+
+    Used when no inference backend answers, so query generation never blocks a
+    prediction.
+    """
     text = _URL_RE.sub(" ", prompt or "")
     return re.sub(r"\s+", " ", text).strip() or (prompt or "").strip()
 
@@ -91,7 +102,7 @@ async def generate_search_query(prompt: str) -> str:
 
     This is fully dynamic: no hardcoded verbs, no domain assumptions. The LLM
     sees the prompt and outputs only what Bing should search for. Falls back to
-    a naive URL-strip if Ollama is unreachable.
+    a naive URL-strip when no backend answers.
     """
     cache_key = (prompt or "").strip().lower()
     now = time.time()
@@ -99,7 +110,7 @@ async def generate_search_query(prompt: str) -> str:
     if cached and cached[0] > now:
         return cached[1]
 
-    raw = await _ollama_generate(
+    raw = await _llm_generate(
         f"User prompt:\n{prompt}\n\nSearch query:",
         system=_QUERY_SYSTEM,
         num_predict=40,

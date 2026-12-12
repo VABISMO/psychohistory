@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,8 +53,11 @@ class UserSourceInput(BaseModel):
 
 class PredictionRequest(BaseModel):
     prompt: str
-    prediction_depth: int = 3
-    model: str = "llama3"
+    # No default model: leaving it unset makes the backend pick one from the
+    # live catalogue (llm.pick_model). A hard-coded name here would drift from
+    # the UI's dropdown and from whatever the machine actually has installed.
+    prediction_depth: int = 2  # matches the frontend slider's initial value
+    model: Optional[str] = None
     extra_sources: List[UserSourceInput] = Field(default_factory=list)
 
 

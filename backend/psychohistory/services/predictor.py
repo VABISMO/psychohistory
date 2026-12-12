@@ -17,46 +17,18 @@ from . import uncertainty as uncertainty_math
 from . import schema as schema_math
 from . import constraints as constraints_math
 from . import grounding as grounding_math
-from . import opencode_provider
+from . import llm, ollama_provider
 
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-DEFAULT_MODEL = "llama3"
-
-# Which inference backend serves a prediction (ROADMAP section F).
-#
-#   opencode  (default) OpenCode first, falling back to Ollama if the service
-#                      is down or has no catalogue — the online models the
-#                      machine is configured with, no credentials in this repo.
-#   ollama              Local Ollama only: the original behaviour, unchanged.
-#   auto                Try both and prefer OpenCode (alias of "opencode").
-#
-# The backend is picked per model: identifiers produced by OpenCode are
-# namespaced "<provider>/<model>" and route to it, anything else routes to
-# Ollama. See services/opencode_provider.py for the credential policy.
-LLM_PROVIDER = os.getenv("PSYCHO_LLM_PROVIDER", "opencode").strip().lower()
-
-# Model identifiers currently known to be served by OpenCode. Refreshed by
-# _get_available_models(); consulted by _is_opencode_model() to route a call.
-_opencode_model_ids: set = set()
-
-# How long Ollama keeps a model resident after a request. On a RAM-constrained
-# box (CPU inference, 15 GB) keeping several large models alive at once causes
-# swap thrashing, so a shorter default is used. Configure with PSYCHO_KEEP_ALIVE
-# (e.g. "30s", "5m", "-1" to keep forever).
-OLLAMA_KEEP_ALIVE = os.getenv("PSYCHO_KEEP_ALIVE", "5m")
-
-# When true (default), any *other* model Ollama has resident is unloaded before
-# a prediction runs, so only a single model is ever held in memory at a time.
-# Disable with PSYCHO_SINGLE_MODEL=0.
-SINGLE_MODEL = os.getenv("PSYCHO_SINGLE_MODEL", "1").lower() not in ("0", "false", "no", "off")
+# Inference backend selection lives in services/llm.py: it owns registration
+# order, routing and the default model, so the API request default, the UI
+# dropdown and the search layer cannot drift apart. Re-exported here because
+# main.py and the tuning docs refer to it by this name.
+LLM_PROVIDER = llm.PROVIDER_MODE
 
 # ROADMAP section A: temporal / rare-event enrichment. Additive and flag-gated;
 # set PSYCHO_TEMPORAL=0 to disable and restore the exact previous behaviour.
 TEMPORAL_ENABLED = os.getenv("PSYCHO_TEMPORAL", "1").lower() not in ("0", "false", "no", "off")
 EPOCH_YEAR = 2026
-
-
-PREFERRED_MODELS = ["llama3", "llama3:latest", "llama3.1", "gemma4:latest", "gemma4"]
 
 # When enabled, a child's probability is conditioned on its parent's (section C).
 COUPLING_ENABLED = os.getenv("PSYCHO_COUPLING", "1").lower() not in ("0", "false", "no", "off")
@@ -81,141 +53,31 @@ GROUNDING_ENABLED = os.getenv("PSYCHO_GROUNDING", "1").lower() not in ("0", "fal
 CITATIONS_ENABLED = os.getenv("PSYCHO_CITATIONS", "1").lower() not in ("0", "false", "no", "off")
 
 
-def _ollama_models() -> List[str]:
-    """Model tags advertised by the local Ollama server (empty if unreachable)."""
-    try:
-        resp = httpx.get(f"{OLLAMA_HOST}/api/tags", timeout=5.0)
-        if resp.status_code == 200:
-            data = resp.json()
-            return [m["name"] for m in data.get("models", [])]
-    except Exception:
-        pass
-    return []
+# --- inference backend delegation -------------------------------------------
+# The catalogue, routing and model choice live in services/llm.py. These thin
+# wrappers preserve the historical names that main.py, the tuning docs and the
+# test suite refer to -- test_user_sources patches _get_available_models to
+# force the mathematical fallback -- so the seams stay where callers expect.
 
 
 def _get_available_models() -> List[str]:
-    """Model identifiers from every enabled backend, OpenCode first.
-
-    OpenCode contributes namespaced ``"<provider>/<model>"`` identifiers (see
-    ``opencode_provider``); Ollama contributes its bare tags. The OpenCode set
-    is cached in ``_opencode_model_ids`` so later calls can route a chosen
-    model to the right backend without re-querying the catalogue.
-
-    Failures on either side are swallowed: an unreachable backend simply
-    contributes nothing, and an empty overall result is what triggers the
-    mathematical fallback upstream.
-    """
-    global _opencode_model_ids
-
-    ids: List[str] = []
-    if LLM_PROVIDER in ("opencode", "auto"):
-        try:
-            ids.extend(opencode_provider.model_ids())
-        except Exception:
-            pass
-    _opencode_model_ids = set(ids)
-
-    # Ollama stays available as a fallback (and as the whole engine when
-    # PSYCHO_LLM_PROVIDER=ollama), so a machine without OpenCode keeps working.
-    if LLM_PROVIDER in ("opencode", "auto", "ollama"):
-        ids.extend(_ollama_models())
-    return ids
+    """Model identifiers from every registered backend, OpenCode first."""
+    return llm.available_models()
 
 
 def _is_opencode_model(model: str) -> bool:
-    """True when ``model`` must be served by the OpenCode service.
-
-    Fast path is the catalogue cached by :func:`_get_available_models`. A
-    cache miss is not treated as "Ollama": a namespaced ``"provider/model"``
-    id is confirmed against the live catalogue instead, because silently
-    routing an OpenCode model to Ollama would produce a confusing connection
-    error rather than the intended call. The result is cached so the check
-    costs at most one extra round trip per distinct model.
-
-    Returns False unconditionally when the engine is pinned to Ollama.
-    """
-    if not model or LLM_PROVIDER == "ollama":
-        return False
-    if model in _opencode_model_ids:
-        return True
-    if "/" not in model:
-        return False
-    try:
-        if opencode_provider.resolve(model) is not None:
-            _opencode_model_ids.add(model)
-            return True
-    except Exception:
-        pass
-    return False
+    """True when ``model`` must be served by the OpenCode service."""
+    return llm.is_opencode_model(model)
 
 
 def _pick_model(available: List[str]) -> str:
-    """Pick the model to serve a prediction.
-
-    Preference: OpenCode's configured default (MiMo v2.6 Flash unless
-    overridden with PSYCHO_OPENCODE_MODEL) whenever OpenCode is in play, then
-    the curated local Ollama tags, then the first non-degenerate candidate.
-    """
-    if not available:
-        return DEFAULT_MODEL
-
-    if LLM_PROVIDER in ("opencode", "auto") and _opencode_model_ids:
-        oc_default = opencode_provider.DEFAULT_MODEL_REF
-        if oc_default in available:
-            return oc_default
-        # OpenCode is preferred but its default is missing from this listing:
-        # take any OpenCode model rather than silently dropping to Ollama.
-        for m in available:
-            if m in _opencode_model_ids:
-                return m
-
-    for pref in PREFERRED_MODELS:
-        if pref in available:
-            return pref
-    for m in available:
-        if "mimo" not in m:
-            return m
-    return available[0] if available else DEFAULT_MODEL
-
-
-def _loaded_models() -> List[str]:
-    """Names of the models Ollama currently holds in memory (``/api/ps``)."""
-    try:
-        resp = httpx.get(f"{OLLAMA_HOST}/api/ps", timeout=5.0)
-        if resp.status_code == 200:
-            data = resp.json()
-            return [
-                str(m.get("name") or m.get("model") or "")
-                for m in data.get("models", [])
-                if m.get("name") or m.get("model")
-            ]
-    except Exception:
-        pass
-    return []
+    """Model to serve a prediction when the caller did not name one."""
+    return llm.pick_model(available)
 
 
 def _unload_other_models(target: str) -> None:
-    """Free RAM by unloading every resident model except ``target``.
-
-    On a RAM-bound machine, switching models (e.g. llama3 -> gemma4) otherwise
-    leaves *both* resident until their keep-alive expires, which thrashes swap.
-    Best-effort: any failure is swallowed. Disabled with PSYCHO_SINGLE_MODEL=0.
-    """
-    if not SINGLE_MODEL:
-        return
-    base = (target or "").split(":")[0]
-    for name in _loaded_models():
-        if name == target or name.split(":")[0] == base:
-            continue
-        try:
-            httpx.post(
-                f"{OLLAMA_HOST}/api/generate",
-                json={"model": name, "prompt": "", "keep_alive": 0},
-                timeout=5.0,
-            )
-            print(f"[PREDICT] Unloaded resident model to free RAM: {name}")
-        except Exception as e:
-            print(f"[PREDICT] Could not unload {name} ({type(e).__name__})")
+    """Free RAM by unloading every other resident Ollama model (no-op elsewhere)."""
+    ollama_provider.unload_other_models(target)
 
 
 def _phi(x: float) -> float:
@@ -1375,83 +1237,47 @@ async def _llm_flat_tree(
             print(f"[PREDICT] schema build failed, using plain json ({type(e).__name__}: {e})")
             output_format = "json"
 
-    async def _call_ollama() -> dict:
-        async with httpx.AsyncClient(timeout=600.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_HOST}/api/generate",
-                json={
-                    "model": model,
-                    "prompt": user_msg,
-                    "system": system_prompt,
-                    "format": output_format,
-                    "stream": False,
-                    "keep_alive": OLLAMA_KEEP_ALIVE,
-                    "options": {
-                        "temperature": 0.7,
-                        "num_predict": num_predict,
-                        "num_ctx": 4096,
-                        "num_thread": 12,
-                    },
-                },
-            )
-            resp.raise_for_status()
-            raw = resp.json().get("response", "{}")
-            return _repair_and_load(raw)
-
-    # Which model actually answered. The OpenCode chain may fall back from the
-    # configured default to the fallback model, and the result must report the
-    # one that really produced the output rather than the one requested.
+    # Which model actually answered. OpenCode runs a chain in which the default
+    # is probed briefly and a fallback may take over, so the result must report
+    # the model that really produced the output rather than the one requested.
     used_model = {"ref": model}
 
-    async def _call_opencode() -> dict:
-        # No system field and no grammar constraint on this API: fold the
-        # system prompt into the single instruction block and rely on the
-        # schema hint already present in it plus the salvage parser below.
-        prompt = opencode_provider.build_prompt(system_prompt, user_msg)
-        # The default model gets only a short probe: MiMo reasons extensively
-        # and is known to run long on a full tree, so letting it hold the whole
-        # budget would leave the fallback none. It fails fast instead and the
-        # model that can actually finish receives the tree-sized budget.
-        budget = max(opencode_provider.GENERATION_TIMEOUT, total_nodes * 3)
-        raw, answered = await opencode_provider.generate_with_fallback(
-            prompt,
-            model_refs=opencode_provider.model_candidates(model),
-            timeout=budget,
-            probe_timeout=opencode_provider.GENERATION_TIMEOUT,
+    async def _complete() -> dict:
+        """One completion through whichever backend owns ``model``.
+
+        OpenCode's one-shot API has no ``system`` field and no grammar
+        constraint: llm.generate folds the system prompt into the instruction
+        block and the schema travels in the prompt (it is already embedded in
+        system_prompt). Ollama receives both natively, including the JSON
+        schema in ``format``. The salvage parser below is the common recovery
+        path for either.
+        """
+        text, answered = await llm.generate(
+            user_msg,
+            model,
+            system=system_prompt,
+            output_format=output_format,
+            options={"num_predict": num_predict},
+            tree_nodes=total_nodes,
         )
         if answered != used_model["ref"]:
-            print(
-                f"[PREDICT] OpenCode fell back: {used_model['ref']} -> {answered}"
-            )
+            print(f"[PREDICT] model fell back: {used_model['ref']} -> {answered}")
             used_model["ref"] = answered
-        return _repair_and_load(raw)
+        return _repair_and_load(text)
 
-    if _is_opencode_model(model):
-        # OpenCode runs off-machine, so the RAM-oriented single-model policy
-        # (unloading other resident Ollama models) does not apply here.
-        async with inference_bottleneck:
-            parsed = await with_retries(
-                _call_opencode,
-                attempts=2,
-                base_delay=3.0,
-                on_retry=lambda n, e: print(
-                    f"[PREDICT] OpenCode retry {n}/2 ({type(e).__name__})"
-                ),
-            )
-    else:
-        async with inference_bottleneck:
-            # Only one model may stay resident: unloading any other before this
-            # call keeps peak RAM to a single model (avoids swap thrash on CPU
-            # boxes). Ollama-only concern, hence the guard above.
+    async with inference_bottleneck:
+        if not _is_opencode_model(model):
+            # RAM policy: one local model resident at a time. OpenCode runs
+            # off-machine, so this does not apply to it.
             _unload_other_models(model)
-            parsed = await with_retries(
-                _call_ollama,
-                attempts=2,
-                base_delay=3.0,
-                on_retry=lambda n, e: print(
-                    f"[PREDICT] Ollama retry {n}/2 ({type(e).__name__})"
-                ),
-            )
+        parsed = await with_retries(
+            _complete,
+            attempts=2,
+            base_delay=3.0,
+            on_retry=lambda n, e: print(
+                f"[PREDICT] LLM retry {n}/2 ({type(e).__name__})"
+            ),
+        )
 
     if SCHEMA_ENABLED:
         problems = schema_math.validate_flat_tree(parsed, semantic_depth)
@@ -1550,7 +1376,7 @@ async def generate_prediction(
     prompt: str,
     depth: int,
     context: List[str],
-    model: str = DEFAULT_MODEL,
+    model: Optional[str] = None,
     constraints: Optional[List[str]] = None,
     sources: Optional[List[dict]] = None,
     user_sources: Optional[List[dict]] = None,
