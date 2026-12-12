@@ -9,8 +9,8 @@ every number grounded in the live web, every probability computed by a transpare
 
 [![Backend](https://img.shields.io/badge/backend-FastAPI-009688?logo=fastapi&logoColor=white)](#-architecture)
 [![Frontend](https://img.shields.io/badge/frontend-Next.js%2016-000000?logo=next.js&logoColor=white)](#-architecture)
-[![Inference](https://img.shields.io/badge/inference-Ollama%20(local)-FF6F00)](https://ollama.com)
-[![Tests](https://img.shields.io/badge/tests-221-brightgreen)](#-testing)
+[![Inference](https://img.shields.io/badge/inference-OpenCode%20%C2%B7%20Ollama-4B5563)](#-architecture)
+[![Tests](https://img.shields.io/badge/tests-267-brightgreen)](#-testing)
 [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](#-license)
 
 </div>
@@ -35,9 +35,9 @@ every number grounded in the live web, every probability computed by a transpare
 - **Global summary modal** — one paragraph for the single most plausible trajectory.
 - **Timeline, permalink & export** — chronological view alongside the graph, deep links (`?p=`/`?node=`), JSON export and a copy‑permalinks control.
 - **Explainability panel** — per‑node branch contributions, stability index, manual probability overrides and cited evidence.
-- **Local & private** — inference runs on your machine via Ollama; MongoDB falls back to in‑memory `mongomock`.
+- **Two inference backends** — **OpenCode** (default) serves whatever providers your machine is already configured with, so predictions can use online models with **no credentials stored in this repo**; **Ollama** runs local models. Either can be pinned with `PSYCHO_LLM_PROVIDER`. MongoDB falls back to in‑memory `mongomock`.
 - **Hardened backend** — bottleneck serialisation, sliding‑window rate limits, exponential‑backoff retries.
-- **Dynamic model selector** — the UI lists the models actually installed in your Ollama registry.
+- **Dynamic model selector** — the UI lists the live catalogue of both backends (OpenCode providers + your local Ollama registry), best candidate first.
 - **Production-ready frontend** — optimized static build, all pages prerendered, no dev tooling.
 
 ---
@@ -55,7 +55,7 @@ every number grounded in the live web, every probability computed by a transpare
                                     │                                           │
                                     │                 │                         │
                                     │                 ▼                         │
-                                    │  single constrained LLM call (Ollama)     │
+                                    │  single LLM call (OpenCode / Ollama)      │
                                     │                 │                         │
                                     │  salvage-parse → assemble tree → math     │
                                     │                 │                         │
@@ -65,6 +65,8 @@ every number grounded in the live web, every probability computed by a transpare
 ```
 
 **Request lifecycle:** retrieve real context → discover real‑world bounds → one constrained LLM call → resilient parse → assemble tree → attach mathematical indices → persist.
+
+**Inference routing:** the backend picks the backend *per model*. OpenCode identifiers are namespaced `provider/model` (e.g. `opencode-go/mimo-v2.6-flash`) and route to the local OpenCode service; anything else routes to Ollama. When OpenCode answers, the configured default is tried first and a fallback model takes over if it times out or is out of quota, so a slow model degrades into a fast answer instead of a hung request. The model that actually answered is reported in `model_used`.
 
 ---
 
@@ -141,8 +143,12 @@ N(D) = Σ_{d=1}^{D} 3^d = (3^(D+1) − 3) / 2
 
 | Service  | Required | Notes                                              |
 | -------- | -------- | -------------------------------------------------- |
-| Ollama   | **yes**  | local LLM inference; pull at least one model       |
+| OpenCode | no       | **default** backend; serves the providers already configured on this machine. Read its local service file — no key lives in this repo. |
+| Ollama   | no       | local LLM inference; pull at least one model. Used when OpenCode is off or as `PSYCHO_LLM_PROVIDER=ollama`. |
 | MongoDB  | no       | optional; falls back to in‑memory `mongomock`      |
+
+At least one backend must be up. If neither responds, the engine still returns a
+forecast from the deterministic mathematical model.
 
 ---
 
@@ -155,13 +161,24 @@ git clone https://github.com/VABISMO/psychohistory.git
 cd psychohistory
 ```
 
-### 1. Install Ollama and a model
+### 1. Install an inference backend
 
-Install [Ollama](https://ollama.com), make sure the daemon is running, then pull a model:
+**Option A — OpenCode (default).** With [OpenCode](https://opencode.ai) installed
+and signed in, its background service is discovered automatically from
+`~/.local/state/opencode/service.json`. Nothing else to configure:
+
+```bash
+opencode serve        # if the service is not already running
+```
+
+**Option B — Ollama.** Install [Ollama](https://ollama.com), make sure the daemon
+is running, then pull a model:
 
 ```bash
 ollama pull llama3
 ```
+
+Set `PSYCHO_LLM_PROVIDER=ollama` in `backend/.env` to skip OpenCode entirely.
 
 ### 2. Backend
 
@@ -206,7 +223,7 @@ Both start backend + frontend in the background and log to `.logs/`.
 2. **Write a scenario** in the prompt bar — or click one of the example chips
    (US midterms, Russia/Ukraine, China 21st Party Congress, Iran, Israel, Europe, Spain 29‑Nov‑2026).
 3. Choose the **Depth** (1–5) — how many generations of future events to project.
-4. Pick a **model** from the dropdown (populated from your local Ollama registry).
+4. Pick a **model** from the dropdown (populated from both backends — OpenCode's live catalogue first, then your local Ollama registry).
 5. Press **Generate prediction** (or `Cmd/Ctrl + Enter`). CPU inference takes a few minutes.
 6. **Explore the graph** — pan/zoom; click any node for its details: probability,
    magnitude, trend, estimated **date** and **duration**.
@@ -250,7 +267,7 @@ and a reverse proxy, and set `MONGO_URI` to a real MongoDB instance.
 | Method | Endpoint            | Description                                            |
 | ------ | ------------------- | ------------------------------------------------------ |
 | `POST` | `/predict`          | Generate a forecast tree. Body: `prompt`, `depth`, `model?` |
-| `GET`  | `/models`           | List installed Ollama models, best‑first + `default`   |
+| `GET`  | `/models`           | Models from every backend, best‑first + `default`, plus OpenCode service status |
 | `GET`  | `/predictions`      | Recent persisted predictions (summaries)               |
 | `GET`  | `/predictions/{id}` | Fetch one full prediction by id (permalink deep link)  |
 | `GET`  | `/`                 | Health check                                           |
@@ -272,7 +289,22 @@ Configuration is read from `backend/.env`:
 | Variable      | Default                     | Description                                   |
 | ------------- | --------------------------- | --------------------------------------------- |
 | `MONGO_URI`   | `mongodb://mongo:27017/`    | Mongo connection; falls back to `mongomock`   |
+| `PSYCHO_LLM_PROVIDER` | `opencode`         | `opencode` (default), `ollama`, or `auto`     |
 | `OLLAMA_HOST` | `http://localhost:11434`    | Ollama endpoint                               |
+
+**OpenCode** needs no secret in this repo: the adapter reads the registration
+file the OpenCode service writes itself (`~/.local/state/opencode/service.json`,
+mode `0600`, outside the repository) and forwards it as HTTP Basic on loopback.
+For a remote instance, override with environment instead:
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `OPENCODE_SERVICE_URL` | *(from service file)* | Base URL of an OpenCode service |
+| `OPENCODE_SERVICE_PASSWORD` | *(from service file)* | Service password for that URL |
+| `OPENCODE_SERVICE_FILE` | `~/.local/state/opencode/service.json` | Alternate registration file |
+| `PSYCHO_OPENCODE_MODEL` | `opencode-go/mimo-v2.6-flash` | Model tried first, as `provider/model` |
+| `PSYCHO_OPENCODE_FALLBACK_MODEL` | `opencode-go/glm-5.3-flash` | Answers when the first model times out |
+| `PSYCHO_OPENCODE_TIMEOUT` | `60` | Seconds allowed per model attempt |
 
 Optional data providers (all keyless by default): set `ACLED_API_KEY` + `ACLED_EMAIL` to enable ACLED conflict events; set `PSYCHO_DATASOURCES=0` to disable the extra providers (Wikidata, GDELT, World Bank, IMF, PredictIt).
 
@@ -282,7 +314,7 @@ Tuning knobs (in `psychohistory/services/predictor.py`): `PREFERRED_MODELS`, `SE
 
 ## 🧪 Testing
 
-Backend (**221 tests** — probability math, hazard/renewal, actors, coupling, uncertainty, grounding, evaluation, JSON salvage/grouping, tree assembly, data sources):
+Backend (**267 tests** — probability math, hazard/renewal, actors, coupling, uncertainty, grounding, evaluation, JSON salvage/grouping, tree assembly, data sources, OpenCode backend):
 
 The backend tests are dependency‑free stdlib runners (no pytest needed), run exactly as CI does:
 
@@ -309,8 +341,10 @@ Both run automatically on every pull request via [`.github/workflows/ci.yml`](.g
 
 | Symptom | Fix |
 | ------- | --- |
-| Model dropdown says **"no local models"** | Start Ollama (`ollama serve`) and `ollama pull llama3`. |
-| **Predictions are very slow** | CPU inference (~6–7 tok/s). Use a smaller model and lower depth. |
+| Model dropdown says **"no local models"** | Start one backend: `opencode serve`, or `ollama serve` + `ollama pull llama3`. Check `GET /models` — it reports `opencode_available` and `ollama_available`. |
+| **OpenCode models missing** | `curl http://localhost:8000/models` shows `opencode.available: false` — the service is down or its registration file moved. Run `opencode service status`. |
+| **A prediction falls back mid-run** | Expected: the default model timed out or is out of quota and the fallback answered. The log prints `OpenCode fell back: <a> -> <b>` and `model_used` reports the model that actually replied. |
+| **Predictions are very slow** | CPU inference (~6–7 tok/s) on Ollama, or a slow reasoning model on OpenCode. Lower the depth, pick a `*-flash` model, or reduce `PSYCHO_OPENCODE_TIMEOUT`. |
 | MongoDB not installed | Nothing to do — the backend auto‑falls back to in‑memory `mongomock`. |
 | `Address already in use` | Another process holds port 3000/8000; kill it or change the port. |
 | Stale/odd frontend behaviour in dev | Delete `frontend/.next` and restart. |
@@ -341,7 +375,7 @@ psychohistory/
 │   │       ├── schema.py        # JSON-schema output contract
 │   │       └── limiter.py       # Bottleneck, RateLimiter, retries
 │   ├── evaluation/              # backtesting harness, metrics, scoreboard, dataset
-│   ├── tests/                   # 221 tests across 15 stdlib suites
+│   ├── tests/                   # 267 tests across 16 stdlib suites
 │   ├── requirements.txt
 │   └── .env.example
 ├── frontend/
