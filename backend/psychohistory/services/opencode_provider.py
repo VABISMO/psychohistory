@@ -1,58 +1,41 @@
 r"""OpenCode backend adapter (ROADMAP section F).
 
-Why this exists
----------------
-Ollama is *local* inference only: it runs models that are physically pulled onto
-this machine. OpenCode is the complementary integration — it is a local service
-that fronts **whatever providers the machine is already configured with**
-(cloud models, hosted endpoints, subscriptions). Talking to OpenCode therefore
-gives this engine access to online models using the machine's existing
-configuration, with **zero credentials of our own**.
+Complements Ollama: instead of models pulled onto this machine, OpenCode is a
+local service fronting whatever providers the machine is already configured
+with, so predictions can use online models with no credentials in this repo.
 
-Credential policy (important)
-----------------------------
-This module never stores, prints or transmits a secret of its own. It reads the
-OpenCode *service registration* file that OpenCode itself writes:
-
-    $XDG_STATE_HOME/opencode/service.json      (default ~/.local/state/...)
-
-That file holds ``{id, url, pid, version, password}``, is created mode ``0600``
-and lives **outside** this repository. The ``password`` is the shared secret of
-the local OpenCode service, not a provider API key — OpenCode keeps the real
-provider credentials in its own store and never exposes them through this
-adapter. We only forward it as an HTTP Basic credential on ``127.0.0.1``.
-
-For a remote or containerised OpenCode the same fields can be supplied by
-environment instead (``OPENCODE_SERVICE_URL`` / ``OPENCODE_SERVICE_PASSWORD``),
-which keeps secrets in the process environment rather than in source.
-
-HTTP surface used (OpenCode V2 server API)
-------------------------------------------
-    GET  /api/info                      liveness + version
-    GET  /api/model                     catalogue -> Model.Info[]
-    GET  /api/model/default             configured default -> Model.Info|null
-    POST /api/experimental/generate/text one-shot text generation (current)
-    POST /api/experimental/generate     same, deprecated path (fallback)
-
-The current path returns ``404`` on some 2.1.x builds while the deprecated path
-still answers, so :func:`generate` tries the current path first and remembers
-which one worked.
-
-Model identifiers
+Credential policy
 -----------------
-OpenCode addresses a model as ``{providerID, modelID}`` (the ``Model.Ref``
-schema). This adapter exposes that pair as the single string
-``"<providerID>/<modelID>"`` — e.g. ``opencode-go/mimo-v2.6-flash`` — so a model
-name coming back from ``/models`` already carries everything needed to call it,
-and OpenCode names can never be confused with Ollama tags.
+No secret is stored, printed or transmitted here. The adapter reads the
+registration file OpenCode writes itself:
 
-Structured output
------------------
-The OpenCode one-shot endpoint accepts only ``prompt`` and ``model``: there is
-no ``system`` field, no ``format``/JSON-schema constraint and no sampling
-options. Callers must therefore fold the system prompt into the prompt (see
-:func:`build_prompt`) and rely on prompt-level schema instructions plus the
-existing salvage parser rather than grammar-constrained decoding.
+    $XDG_STATE_HOME/opencode/service.json   (default ~/.local/state/..., mode 0600)
+
+That file lives outside this repository and holds the *local service* password,
+not a provider API key — OpenCode keeps provider credentials in its own store
+and exposes none of them through this adapter. It is only forwarded as HTTP
+Basic on ``127.0.0.1``. Remote deployments supply ``OPENCODE_SERVICE_URL`` /
+``OPENCODE_SERVICE_PASSWORD`` from the environment instead.
+
+HTTP surface (OpenCode V2 server API)
+-------------------------------------
+    GET  /api/info                        liveness + version
+    GET  /api/model                       catalogue -> Model.Info[]
+    GET  /api/model/default               configured default
+    POST /api/experimental/generate/text  one-shot generation (current path)
+    POST /api/experimental/generate      same, deprecated path (fallback)
+
+Some 2.1.x builds answer only the deprecated path, so :func:`generate` tries
+the current one first and remembers which worked.
+
+Models are exposed as the single string ``"<providerID>/<modelID>"`` (the
+``Model.Ref`` schema), e.g. ``opencode-go/mimo-v2.6-flash``, so an identifier
+from ``/models`` is directly callable and can never collide with an Ollama tag.
+
+The one-shot endpoint accepts only ``prompt`` and ``model`` — no ``system``
+field, no JSON-schema constraint, no sampling options. Callers fold the system
+prompt in via :func:`build_prompt` and rely on the prompt's schema hint plus
+the salvage parser instead of grammar-constrained decoding.
 """
 from __future__ import annotations
 
@@ -286,18 +269,11 @@ def model_ids() -> List[str]:
 def default_model() -> Optional[str]:
     """Best model to use, or ``None`` when OpenCode has no catalogue.
 
-    Preference order:
-
-    1. ``PSYCHO_OPENCODE_MODEL`` / :data:`DEFAULT_MODEL_REF` when that model is
-       present in the catalogue — this keeps the engine on the model it was
-       tuned against instead of silently following whatever the machine's
-       OpenCode default happens to be.
-    2. The model OpenCode itself is configured as default.
-    3. The first enabled catalogue entry.
-
-    A reference that is configured but absent from the catalogue is ignored
-    rather than returned, so callers never forward a model the provider would
-    reject.
+    Prefers ``PSYCHO_OPENCODE_MODEL`` when it is installed — that pins the
+    model the engine was tuned against instead of following whatever the
+    machine's OpenCode default happens to be — then the service default, then
+    the first entry. A configured model absent from the catalogue is skipped
+    rather than returned, so callers never forward an id the provider rejects.
     """
     models = list_models()
     if not models:
@@ -447,23 +423,16 @@ async def _post_async(service: Dict[str, str], path: str, body: dict,
 def model_candidates(
     explicit: Union[str, Sequence[str], None] = None,
 ) -> List[str]:
-    """Ordered model references to try for one generation.
+    """Ordered model references to try for one generation, de-duplicated.
 
-    Three call shapes, all de-duplicated while preserving order:
+    * ``None`` — configured default, then configured fallback.
+    * a string — that model first, then the fallback.
+    * a list — used as-is; a caller that already spelled out the chain (as
+      ``generate_with_fallback`` does) must not have candidates injected.
 
-    * ``None`` — the configured default followed by the configured fallback.
-    * a string — that model first, then the fallback, so a requested model
-      that times out still yields an answer.
-    * a list — treated as the caller's *complete* chain, used as-is. The
-      implicit fallback is not appended because a caller that spelled out an
-      exact sequence (as ``generate_with_fallback`` does after
-      :func:`model_candidates` has already built it) must not have candidates
-      injected behind its back.
-
-    The fallback matters because the engine promises to always return a
-    forecast: a slow default must degrade into a fast answer rather than a
-    hung request. Substitutions are logged by the caller and reported through
-    ``model_used``, so nothing happens silently.
+    The fallback exists because the engine promises to always return a
+    forecast: a slow default must degrade into a fast answer, not a hung
+    request. Substitutions are logged and reported via ``model_used``.
     """
     if explicit is None:
         head: List[str] = [DEFAULT_MODEL_REF]
