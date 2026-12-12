@@ -458,17 +458,22 @@ async def generate_with_fallback(
     prompt: str,
     model_refs: Optional[List[str]] = None,
     timeout: Optional[float] = None,
+    probe_timeout: Optional[float] = None,
 ) -> Tuple[str, str]:
     """Generate with the model chain, returning ``(text, model_used)``.
 
-    Each candidate gets one attempt with the per-attempt :data:`GENERATION_TIMEOUT`
-    budget. Any failure — timeout, quota, unknown model, malformed output —
-    advances to the next candidate, so a slow default degrades into a fast
-    answer instead of a hung request. This is what makes MiMo v2.6 usable as
-    the default: it is tried first, and GLM-5.3 Flash answers when MiMo's
-    reasoning runs long.
+    Each candidate gets one attempt. Any failure — timeout, quota, unknown
+    model, malformed output — advances to the next candidate, so a slow
+    default degrades into a fast answer instead of a hung request.
 
-    Raises :class:`OpenCodeError` only when the service is unconfigured (no
+    ``timeout`` is the budget for every candidate after the first.
+    ``probe_timeout`` bounds the *first* one only, which matters because the
+    default model is the one known to run long: without a short probe it can
+    consume the entire budget and leave the fallback none, turning a
+    two-model chain into a guaranteed timeout. A slow default should fail
+    fast and hand the full budget to the model that can actually finish.
+
+    Raises :class:`OpenCodeError` when the service is unconfigured (no
     candidate could ever succeed) or when every candidate has failed; the
     latter aggregates the per-model reasons for diagnosis.
     """
@@ -480,9 +485,10 @@ async def generate_with_fallback(
         raise OpenCodeError("No OpenCode model candidates configured")
 
     failures: List[str] = []
-    for ref in candidates:
+    for index, ref in enumerate(candidates):
+        budget = probe_timeout if (index == 0 and probe_timeout) else timeout
         try:
-            text = await generate(prompt, model_ref=ref, timeout=timeout)
+            text = await generate(prompt, model_ref=ref, timeout=budget)
         except OpenCodeError as exc:
             failures.append(f"{ref} -> {exc}")
             continue

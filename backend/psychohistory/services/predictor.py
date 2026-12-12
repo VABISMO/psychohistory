@@ -1408,14 +1408,16 @@ async def _llm_flat_tree(
         # system prompt into the single instruction block and rely on the
         # schema hint already present in it plus the salvage parser below.
         prompt = opencode_provider.build_prompt(system_prompt, user_msg)
-        # The per-attempt budget must grow with the tree: a depth-4 request is
-        # ~120 events and several thousand tokens, far past the 60s default,
-        # and hitting the timeout would needlessly drop us to the fallback.
+        # The default model gets only a short probe: MiMo reasons extensively
+        # and is known to run long on a full tree, so letting it hold the whole
+        # budget would leave the fallback none. It fails fast instead and the
+        # model that can actually finish receives the tree-sized budget.
         budget = max(opencode_provider.GENERATION_TIMEOUT, total_nodes * 3)
         raw, answered = await opencode_provider.generate_with_fallback(
             prompt,
             model_refs=opencode_provider.model_candidates(model),
             timeout=budget,
+            probe_timeout=opencode_provider.GENERATION_TIMEOUT,
         )
         if answered != used_model["ref"]:
             print(

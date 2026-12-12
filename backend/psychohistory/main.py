@@ -88,6 +88,34 @@ def read_root():
     return {"service": "Psychohistory · Future Graph Dynamics API", "status": "online"}
 
 
+@app.get("/health")
+def health():
+    """Liveness probe.
+
+    Kept alongside ``GET /`` because external tooling conventionally checks
+    ``/health``; without it every probe logged a 404 even though the service
+    was up. Reports which inference backends are reachable so a probe can
+    distinguish "up but unable to forecast" from "up and ready".
+    """
+    from .services import opencode_provider
+    from .services.predictor import _ollama_models
+
+    opencode = opencode_provider.service_summary()
+    try:
+        ollama = bool(_ollama_models())
+    except Exception:
+        ollama = False
+    ready = bool(opencode.get("available")) or ollama
+    return {
+        "status": "online",
+        "ready": ready,
+        "backends": {
+            "opencode": bool(opencode.get("available")),
+            "ollama": ollama,
+        },
+    }
+
+
 @app.get("/models")
 async def list_models():
     """Models from every enabled backend, best candidate first.
@@ -172,7 +200,15 @@ async def predict(request: PredictionRequest):
 
 @app.get("/predictions")
 async def list_predictions(limit: int = 20):
-    docs = list(coll.find({}, {"_id": 0}).limit(limit))
+    """Persisted predictions, newest first.
+
+    Sorted explicitly by ``timestamp`` descending: without a sort the store
+    returns insertion order, so the "recent" list quietly stopped being recent
+    as soon as ids stopped being monotonic with time.
+    """
+    docs = list(
+        coll.find({}, {"_id": 0}).sort("timestamp", -1).limit(limit)
+    )
     return {"count": len(docs), "predictions": docs}
 
 

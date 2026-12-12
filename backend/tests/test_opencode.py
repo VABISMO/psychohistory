@@ -561,6 +561,59 @@ def test_generate_with_fallback_honours_explicit_only_chain(monkeypatch):
     assert used == "opencode-go/second"
 
 
+def test_generate_with_fallback_probe_timeout_bounds_only_the_first(monkeypatch):
+    """A slow default must not be able to eat the whole budget.
+
+    The first candidate is probed with the short budget; the fallback then
+    still receives the full one, which is the whole point of the chain.
+    """
+    _catalogue(monkeypatch, [
+        _model("opencode-go", "mimo-v2.6-flash"),
+        _model("opencode-go", "glm-5.3-flash"),
+    ])
+    seen = []
+
+    async def fake_post(service, path, body, timeout):
+        seen.append((body["model"]["id"], timeout))
+        if len(seen) == 1:
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(200, json={"data": {"text": "OK"}})
+
+    monkeypatch.setattr(oc, "_post_async", fake_post)
+
+    text, used = _run(oc.generate_with_fallback(
+        "hi", timeout=360.0, probe_timeout=60.0
+    ))
+    assert text == "OK"
+    assert used == oc.FALLBACK_MODEL_REF
+    assert seen == [
+        ("mimo-v2.6-flash", 60.0),    # probed briefly
+        ("glm-5.3-flash", 360.0),     # full budget still available
+    ]
+
+
+def test_generate_with_fallback_without_probe_gives_all_the_budget(monkeypatch):
+    _catalogue(monkeypatch, [
+        _model("opencode-go", "mimo-v2.6-flash"),
+        _model("opencode-go", "glm-5.3-flash"),
+    ])
+    seen = []
+
+    async def fake_post(service, path, body, timeout):
+        seen.append((body["model"]["id"], timeout))
+        if len(seen) == 1:
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(200, json={"data": {"text": "OK"}})
+
+    monkeypatch.setattr(oc, "_post_async", fake_post)
+
+    _run(oc.generate_with_fallback("hi", timeout=120.0))
+    assert seen == [
+        ("mimo-v2.6-flash", 120.0),
+        ("glm-5.3-flash", 120.0),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # integration (skipped unless a real service is running)
 # ---------------------------------------------------------------------------
