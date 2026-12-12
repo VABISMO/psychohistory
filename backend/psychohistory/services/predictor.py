@@ -408,29 +408,23 @@ _ROOT_NAMES = {
 
 _ROOT_DESCS = {
     "same": [
-        'Driven by "{scenario}", the situation holds: pressure on {actor} keeps the '
-        "outcome unresolved into {date}.",
-        'Driven by "{scenario}", {actor} keeps things stable but unchanged, and the '
+        "Nothing structural changes before {date}: {actor} holds the line and the "
+        "outcome stays unresolved.",
+        "{actor} patches the immediate problems without changing course, and the "
         "consequences only surface by {date}.",
-        'Driven by "{scenario}", nothing structural changes around {actor} before {date}.',
+        "Pressure on {actor} keeps building, but there is no break before {date}.",
     ],
     "max": [
-        'Driven by "{scenario}", {actor} converts the moment into a durable gain, '
-        "visible by {date}.",
-        'Driven by "{scenario}", the balance shifts towards {actor} and the improvement '
-        "holds into {date}.",
-        'Driven by "{scenario}", {actor} lands the decisive breakthrough that changes '
-        "the outlook by {date}.",
+        "{actor} converts the moment into a durable gain, visible by {date}.",
+        "The balance shifts towards {actor}, and the improvement holds into {date}.",
+        "{actor} lands the decisive breakthrough that changes the outlook by {date}.",
     ],
     "min": [
-        'Driven by "{scenario}", {actor} faces the sharpest backlash as the situation '
-        "deteriorates by {date}.",
-        'Driven by "{scenario}", things break down around {actor}, with the worst of '
-        "the fallout by {date}.",
-        'Driven by "{scenario}", {actor} is left isolated and the damage lasts into {date}.',
+        "{actor} faces the sharpest backlash as the situation deteriorates by {date}.",
+        "Things break down around {actor}, with the worst of the fallout by {date}.",
+        "{actor} is left isolated, and the damage lasts into {date}.",
     ],
 }
-
 # Headlines for nodes that inherit a topic from their LLM-written ancestor.
 _TOPIC_NAMES = {
     "same": [
@@ -461,28 +455,27 @@ _TOPIC_NAMES = {
 
 _TOPIC_DESCS = {
     "same": [
-        "The {topic} continues without a decisive break: pressure on {actor} keeps the "
-        "outcome unresolved into {date}.",
-        "{actor} patches the immediate problems of the {topic}, but nothing structural "
-        "changes before {date}.",
-        "The status quo holds around {actor}, and the real consequences of the {topic} "
+        "Nothing structural changes before {date}: pressure on {actor} keeps the "
+        "{topic} unresolved.",
+        "{actor} patches the immediate problems of the {topic}, but the underlying "
+        "position is unchanged by {date}.",
+        "The {topic} drifts on without a decisive break, and the real consequences "
         "surface by {date}.",
     ],
     "max": [
-        "In the optimistic branch {actor} breaks the {topic} deadlock, locking in the "
-        "gain by {date}.",
-        "{actor} lands a deal that settles the {topic}, with the benefits clearly "
+        "{actor} breaks the {topic} deadlock and locks in the gain by {date}.",
+        "The {topic} resolves in {actor}'s favour, with the benefits clearly "
         "visible by {date}.",
-        "The {topic} resolves in {actor}'s favour and the improvement holds into {date}.",
+        "A deal from {actor} settles the {topic}, and the improvement holds into "
+        "{date}.",
     ],
     "min": [
-        "In the pessimistic branch the {topic} deteriorates as pressure on {actor} "
-        "grows by {date}.",
-        "{actor} fails to contain the {topic}, and the worst of the fallout hits by {date}.",
-        "The {topic} spirals into open conflict around {date}, leaving {actor} isolated.",
+        "{actor} fails to contain the {topic}, and the worst of the fallout hits "
+        "by {date}.",
+        "The {topic} deteriorates as pressure on {actor} grows by {date}.",
+        "{actor} loses control of the {topic} and the damage lasts into {date}.",
     ],
 }
-
 # Capitalised runs of up to three words — candidate real-world names.
 _NAME_SEQ_RE = re.compile(
     r"\b([A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+){0,2})\b"
@@ -513,18 +506,45 @@ def _norm_name(name: str) -> str:
     return re.sub(r"\W+", " ", (name or "").lower()).strip()
 
 
-def _scenario_clause(prompt: str) -> str:
-    """First line/sentence of the scenario, used when there is no topic."""
-    text = re.split(r"[.!?\n]", (prompt or "").strip())[0].strip()
-    return text[:160] or "the scenario"
+
+
+
+# Our own headline prefixes. When a templated headline is reused as a topic for
+# deeper nodes these words leaked back in ("No breakthrough: italy and spain
+# keep"), which read as template noise rather than subject matter.
+_TEMPLATE_PREFIXES = (
+    "no breakthrough:", "breakthrough:", "crisis:", "holding the line:",
+    "stalemate on:", "backlash against:", "the status quo:", "setback for:",
+)
+
+# Function words a truncated headline must not end on: cutting mid-phrase left
+# topics dangling on an article or preposition ("...turns the italy and").
+_TRAILING_FUNCTION_WORDS = {
+    "the", "a", "an", "of", "in", "on", "to", "from", "with", "and", "or",
+    "for", "by", "at", "as", "into", "over", "that", "which", "after",
+    "before", "while", "around",
+}
 
 
 def _clean_topic(name: str, max_words: int = 6) -> str:
-    """Strip chain suffixes ("X — SAME (D3) — MAX (D4)") down to a topic."""
+    """Strip chain suffixes and template noise down to a usable topic.
+
+    Input is a headline such as ``"Crisis: the gas deadlock spirals — SAME (D3)"``.
+    The output keeps the original casing (lower-casing turned proper nouns into
+    "italy"/"usa" mid-sentence) and never ends on a function word.
+    """
     core = re.split(r"\s+—\s+", (name or "").strip())[0]
     core = re.sub(r"\s*\(D\d+\)", "", core)
+    lowered = core.lower()
+    for prefix in _TEMPLATE_PREFIXES:
+        if lowered.startswith(prefix):
+            core = core[len(prefix):].strip()
+            break
     words = core.split()
-    return " ".join(words[:max_words]).strip(" ,;:.-") or core.strip()[:60]
+    topic = " ".join(words[:max_words]).strip(" ,;:.-")
+    while topic and topic.split()[-1].lower() in _TRAILING_FUNCTION_WORDS:
+        topic = " ".join(topic.split()[:-1]).strip(" ,;:.-")
+    return topic or core.strip()[:60]
 
 
 def _child_topic(inherited_topic: str, event_name: str) -> str:
@@ -602,11 +622,12 @@ def _synthetic_event(
     names = _TOPIC_NAMES[branch] if use_topic else _ROOT_NAMES[branch]
     descs = _TOPIC_DESCS[branch] if use_topic else _ROOT_DESCS[branch]
     actors = [a for a in (pool or []) if a] or [_NEUTRAL_ACTOR]
-    scenario = _scenario_clause(prompt)
-
-    tl = _clean_topic(topic).lower()
-    if tl.startswith("the "):
-        tl = tl[4:]
+    # Keep the topic's original casing: lower-casing it turned proper nouns
+    # into "italy"/"sonatrach" mid-sentence. Only a leading article is dropped,
+    # matched case-insensitively so "The Gas Deal" still loses its "The".
+    tl = _clean_topic(topic)
+    if tl[:4].lower() == "the ":
+        tl = tl[4:].strip()
     Tl = tl[:1].upper() + tl[1:] if tl else ""
 
     start = len(seen) if seen is not None else random.randint(0, 10 ** 6)
@@ -620,7 +641,6 @@ def _synthetic_event(
             "Topic": Tl,
             "date": date,
             "year": year,
-            "scenario": scenario,
         }
 
     name = desc = actor_name = None
