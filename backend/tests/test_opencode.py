@@ -3,13 +3,22 @@
 Unit tests mock the HTTP layer so they run with no OpenCode service, no
 network and no credentials. A single integration test exercises the real
 service and skips itself cleanly when it is not running.
+
+Run:  backend/venv/bin/python -m pytest backend/tests/test_opencode.py
 """
 import asyncio
 import base64
 import json
+import os
+import sys
 
 import httpx
 import pytest
+
+# The CI workflow runs each test file with a bare `python tests/test_x.py`
+# rather than through pytest, so the package root has to be on sys.path here
+# exactly as it is in every other test module.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from psychohistory.services import opencode_provider as oc
 
