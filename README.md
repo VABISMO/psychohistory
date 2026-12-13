@@ -386,6 +386,20 @@ Positive skill means it beats always answering the base rate. It still does
 not peek: it assigns 0.07 to a 2020 COVID vaccine and 0.30 to an impeachment
 it knows happened.
 
+**How much of the error is fixable?** `evaluation/calibration.py` fits a
+two-parameter Platt correction to these very pairs and the harness reports
+what it would recover — reported, *not* applied, because production branch
+probabilities have no ground truth to fit against:
+
+| set | mean p (base rate) | Brier | ECE |
+| --- | --- | --- | --- |
+| contemporary raw → fitted | 0.514 → 0.621 (0.62) | 0.122 → 0.105 | 0.109 → 0.055 |
+| ancient raw → fitted | 0.421 → 0.633 (0.64) | 0.218 → 0.161 | 0.229 → 0.108 |
+
+So a little over half the ancient-set error is a fixable calibration shift
+rather than a ranking failure — which is exactly the gap section 11 of the
+whitepaper names as the next thing to close.
+
 **How often is it close?** (100 events, \|p−y\| = distance from the answer)
 
 | \|p−y\| | ≤0.10 | 0.10–0.25 | 0.25–0.50 | 0.50–0.70 | ≥0.70 |
