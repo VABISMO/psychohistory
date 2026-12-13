@@ -29,7 +29,7 @@ from datetime import date
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from evaluation import metrics as M
-from evaluation.dataset import DATASET, by_id
+from evaluation.dataset import DATASET
 
 STRATEGIES = ["always_0.5", "overall_base_rate", "category_base_rate_walkforward"]
 
