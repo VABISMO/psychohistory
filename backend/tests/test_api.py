@@ -111,6 +111,58 @@ def test_chat_completions_refuses_with_an_explanation():
     assert "/predict" in body["error"]["message"]
 
 
+def test_version_is_consistent_across_sources():
+    """The version and the test count are written in several places; drift
+    between them is invisible.
+
+    Both have gone stale before — package.json sat at 0.1.0 while the
+    whitepaper said 1.0, and the README reported 308 tests when there were
+    322. Nothing else checks, so this does.
+    """
+    import json
+    import re
+    from pathlib import Path
+
+    from psychohistory import __version__
+
+    root = Path(__file__).resolve().parent.parent.parent
+    backend = root / "backend"
+
+    package = json.loads((root / "frontend" / "package.json").read_text())
+    assert package["version"] == __version__, (
+        f"package.json {package['version']} != {__version__}"
+    )
+
+    changelog = (root / "CHANGELOG.md").read_text()
+    assert re.search(rf"^## \[{re.escape(__version__)}\]", changelog, re.M), (
+        f"CHANGELOG has no heading for {__version__}"
+    )
+
+    paper = (root / "frontend" / "src" / "app" / "paper" / "page.tsx").read_text()
+    major_minor = ".".join(__version__.split(".")[:2])
+    assert f"Version {major_minor}" in paper, (
+        f"whitepaper does not state Version {major_minor}"
+    )
+
+    # Test count: every module must be counted, in the README and the
+    # CHANGELOG alike. Adding a test without recounting is exactly how the
+    # badge drifted to 308 while the suite had 322.
+    n_tests = sum(
+        len(re.findall(r"^def test_", (backend / "tests" / f).read_text(), re.M))
+        for f in sorted((backend / "tests").glob("test_*.py"))
+    )
+    n_files = len(list((backend / "tests").glob("test_*.py")))
+    readme = (root / "README.md").read_text()
+    assert f"tests-{n_tests}-" in readme, f"README badge is not {n_tests}"
+    assert f"**{n_tests} tests**" in readme, f"README prose is not {n_tests} tests"
+    assert f"{n_tests} tests across {n_files} stdlib suites" in readme, (
+        f"README structure is not {n_tests} across {n_files}"
+    )
+    assert f"- {n_tests} tests across {n_files} modules" in changelog, (
+        f"CHANGELOG is not {n_tests} across {n_files}"
+    )
+
+
 if __name__ == "__main__":
     # Delegates to pytest: several of these tests need the monkeypatch fixture,
     # which a hand-rolled runner cannot supply.

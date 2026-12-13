@@ -10,7 +10,7 @@ every number grounded in the live web, every probability computed by a transpare
 [![Backend](https://img.shields.io/badge/backend-FastAPI-009688?logo=fastapi&logoColor=white)](#-architecture)
 [![Frontend](https://img.shields.io/badge/frontend-Next.js%2016-000000?logo=next.js&logoColor=white)](#-architecture)
 [![Inference](https://img.shields.io/badge/inference-OpenCode%20%C2%B7%20Ollama-4B5563)](#-architecture)
-[![Tests](https://img.shields.io/badge/tests-308-brightgreen)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-323-brightgreen)](#-testing)
 [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](#-license)
 
 </div>
@@ -323,7 +323,7 @@ back to the documented default, so a typo cannot stop the app from starting.
 
 ## 🧪 Testing
 
-Backend (**308 tests** — probability math, hazard/renewal, actors, coupling, uncertainty, grounding, evaluation, JSON salvage/grouping, tree assembly, data sources, OpenCode/Ollama backends, API routes):
+Backend (**323 tests** — probability math, hazard/renewal, actors, coupling, uncertainty, grounding, evaluation, JSON salvage/grouping, tree assembly, data sources, OpenCode/Ollama backends, API routes):
 
 Each file is a dependency‑free runner that works on its own, exactly as CI
 invokes it. Two of them (`test_opencode.py`, `test_api.py`) need `pytest`,
@@ -493,12 +493,14 @@ psychohistory/
 │   │       ├── grounding.py     # citations, source provenance, date resolution
 │   │       ├── constraints.py   # numeric constraint store + validation
 │   │       ├── schema.py        # JSON-schema output contract + field limits
+│   │       ├── calibration.py   # Platt scaling for forecast calibration
 │   │       └── limiter.py       # Bottleneck, RateLimiter, retries
 │   ├── evaluation/              # labelled datasets (modern/historical/ancient), metrics, scoreboard
+│   ├── scripts/                # maintenance (probability backfill)
 │   ├── backtest/
 │   │   ├── retrospect.py        # point-in-time backtest against resolved events
 │   │   └── temporal_backtest.py # hazard/renewal backtest on recurring dates
-│   ├── tests/                   # 308 tests across 17 stdlib suites
+│   ├── tests/                   # 323 tests across 18 stdlib suites
 │   ├── requirements.txt
 │   └── .env.example
 ├── frontend/
