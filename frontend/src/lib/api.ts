@@ -60,6 +60,10 @@ export interface PredictionNode {
   branch_type: "same" | "max" | "min";
   event: PsychEvent;
   stability_index: number;
+  /** Optimistic/pessimistic branch probabilities as the model computed them.
+   *  Null for predictions saved before the backend stopped discarding them. */
+  p_max?: number | null;
+  p_min?: number | null;
   children: PredictionNode[];
 }
 

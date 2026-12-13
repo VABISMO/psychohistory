@@ -42,17 +42,31 @@ type EventNodeData = {
   event: PsychEvent;
   branch_type: string;
   stability_index: number;
+  p_max: number | null;
+  p_min: number | null;
   depth: number;
 };
 
 function EventNode({ data, selected }: NodeProps) {
   const d = data as unknown as EventNodeData;
-  const { event, branch_type, stability_index, depth } = d;
+  const { event, branch_type, stability_index, p_max, p_min, depth } = d;
   const TrendIcon = TREND_ICON[event.trend] || Minus;
   const color = BRANCH_COLORS[branch_type] || "#8b5cf6";
+  // The model computes all three branch probabilities; only the first used to
+  // be kept, so the other two were re-derived here with constants that
+  // disagreed with it — 76% was displayed where the model had computed 57%.
+  // Null means either a legacy record or a manual override of
+  // stability_index, in which case deriving from the displayed value is the
+  // only self-consistent thing to do.
   const sameP = Math.round(stability_index * 100);
-  const maxP = Math.min(100, Math.round(stability_index * (1.1 + 0.1 * event.magnitude) * 100));
-  const minP = Math.max(0, Math.round(stability_index * 0.4 * 100));
+  const maxP =
+    p_max != null
+      ? Math.round(p_max * 100)
+      : Math.min(100, Math.round(stability_index * (1.1 + 0.1 * event.magnitude) * 100));
+  const minP =
+    p_min != null
+      ? Math.round(p_min * 100)
+      : Math.max(0, Math.round(stability_index * 0.4 * 100));
 
   return (
     <div
@@ -158,10 +172,16 @@ function layout(nodes: PredictionNode[], overrides?: Record<string, number>) {
       x = (childrenX[0] + childrenX[childrenX.length - 1]) / 2;
     }
 
+    // A manual override replaces stability_index, so the stored sibling
+    // probabilities no longer describe this node: null makes EventNode fall
+    // back to deriving them from the value actually shown.
+    const override = overrides?.[node.id];
     const data: EventNodeData = {
       event: node.event,
       branch_type: node.branch_type,
-      stability_index: overrides?.[node.id] ?? node.stability_index,
+      stability_index: override ?? node.stability_index,
+      p_max: override != null ? null : (node.p_max ?? null),
+      p_min: override != null ? null : (node.p_min ?? null),
       depth: node.depth,
     };
 

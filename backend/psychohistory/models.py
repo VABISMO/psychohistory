@@ -81,6 +81,17 @@ class PredictionNode(BaseModel):
     branch_type: str = Field(description="same | max | min")
     event: Event
     stability_index: float = Field(ge=0.0, le=1.0, description="Lambda index 0-1")
+    # The optimistic and pessimistic branch probabilities from the same
+    # _compute_probability() call as stability_index. They used to be discarded,
+    # leaving the UI to re-derive them with different constants — it showed
+    # 76%/26% where the model had computed 57%/10%. Optional so predictions
+    # saved before this field existed still load.
+    p_max: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, description="Optimistic branch probability"
+    )
+    p_min: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, description="Pessimistic branch probability"
+    )
     children: List["PredictionNode"] = []
 
 

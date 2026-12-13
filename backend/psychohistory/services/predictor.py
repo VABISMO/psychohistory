@@ -149,6 +149,35 @@ def _compute_probability(magnitude: float, trend: str, radiant: bool, depth: int
     )
 
 
+def _set_branch_probabilities(node, triple: tuple) -> None:
+    """Store all three branch probabilities on a node.
+
+    ``_compute_probability`` returns (continuation, optimistic, pessimistic);
+    only the first used to be kept, so the other two were re-invented by the
+    frontend with constants that disagreed with the model — it displayed 76%
+    where the model had computed 57%.
+    """
+    node.stability_index = triple[0]
+    node.p_max = triple[1]
+    node.p_min = triple[2]
+
+
+def _shift_branch_probabilities(node, transform) -> None:
+    """Apply the same monotonic adjustment to all three stored probabilities.
+
+    Coupling and actor influence were written when only ``stability_index``
+    existed, so they moved one number. Now that the optimistic and pessimistic
+    branches are stored as well they must move with it — applying the
+    transformation to each keeps the three mutually consistent and preserves
+    their ordering, which is what the functions already guarantee.
+    """
+    node.stability_index = round(transform(node.stability_index), 4)
+    if node.p_max is not None:
+        node.p_max = round(transform(node.p_max), 4)
+    if node.p_min is not None:
+        node.p_min = round(transform(node.p_min), 4)
+
+
 def _finite_or_none(x) -> Optional[float]:
     try:
         v = float(x)
@@ -655,7 +684,7 @@ def _build_tree(
             prompt, current_depth + 1, parent_event or None, branch_type,
             pool=pool, seen=seen,
         )
-        s_p, _, _ = _compute_probability(event.magnitude, event.trend, event.radiant, current_depth)
+        triple = _compute_probability(event.magnitude, event.trend, event.radiant, current_depth)
 
         node = PredictionNode(
             id=node_id,
@@ -663,9 +692,10 @@ def _build_tree(
             parent_id=parent_id or None,
             branch_type=branch_type,
             event=event,
-            stability_index=s_p,
+            stability_index=triple[0],
             children=[],
         )
+        _set_branch_probabilities(node, triple)
         # synthetic nodes pass their topic straight down — never their headline
         node.children = _build_tree(prompt, depth, node_id, parent_event, current_depth + 1, seen, pool)
         nodes.append(node)
@@ -728,11 +758,11 @@ def _apply_coupling(nodes: List[PredictionNode]) -> None:
 
     def walk(parent: PredictionNode) -> None:
         for child in parent.children:
-            child.stability_index = round(
-                coupling_math.adjust_for_parent(
-                    child.stability_index, parent.stability_index, child.branch_type
+            _shift_branch_probabilities(
+                child,
+                lambda p, _parent=parent, _child=child: coupling_math.adjust_for_parent(
+                    p, _parent.stability_index, _child.branch_type
                 ),
-                4,
             )
             walk(child)
 
@@ -758,11 +788,11 @@ def _apply_actor_influence(nodes: List[PredictionNode]) -> None:
                 actors_math.influence_weight(a.influence, a.role) for a in acts
             )
             direction = -1.0 if n.branch_type == "min" else 1.0
-            n.stability_index = round(
-                actors_math.shift_probability(
-                    n.stability_index, weight, direction, ACTOR_SHIFT_STRENGTH
+            _shift_branch_probabilities(
+                n,
+                lambda p, _w=weight, _d=direction: actors_math.shift_probability(
+                    p, _w, _d, ACTOR_SHIFT_STRENGTH
                 ),
-                4,
             )
         for c in n.children:
             walk(c)
@@ -1354,16 +1384,18 @@ def _event_to_node(event: Event, level: int, parent_id: Optional[str], branch_ty
     _enforce_constraints(event)
     _attach_temporal(event)
     _attach_uncertainty(event)
-    s_p, _, _ = _compute_probability(event.magnitude, event.trend, event.radiant, level - 1)
-    return PredictionNode(
+    triple = _compute_probability(event.magnitude, event.trend, event.radiant, level - 1)
+    node = PredictionNode(
         id=str(uuid.uuid4())[:8],
         depth=level,
         parent_id=parent_id,
         branch_type=branch_type,
         event=event,
-        stability_index=s_p,
+        stability_index=triple[0],
         children=[],
     )
+    _set_branch_probabilities(node, triple)
+    return node
 
 
 def _assemble_tree(
