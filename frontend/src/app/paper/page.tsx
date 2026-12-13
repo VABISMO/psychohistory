@@ -119,17 +119,21 @@ export default function PaperPage() {
             <ul className="ml-4 list-disc space-y-1.5">
               <li>
                 <strong>Frontend</strong> — Next.js + React Flow. A full-width prompt bar, a
-                depth control, a model selector populated from the live Ollama registry, and an
-                interactive graph of the forecast tree with a global-summary modal.
+                depth control, a model selector populated from the live catalogue of both
+                backends, and an interactive graph of the forecast tree with a global-summary
+                modal.
               </li>
               <li>
                 <strong>Backend</strong> — FastAPI. Exposes <Code>/predict</Code>,{" "}
-                <Code>/models</Code> and <Code>/predictions</Code>, orchestrates retrieval,
-                constraint discovery, LLM inference and persistence.
+                <Code>/models</Code>, <Code>/health</Code> and <Code>/predictions</Code>,
+                orchestrates retrieval, constraint discovery, LLM inference and persistence.
               </li>
               <li>
-                <strong>Inference</strong> — a local Ollama server (CPU). No data ever leaves the
-                machine.
+                <strong>Inference</strong> — <strong>OpenCode</strong> (default) routes to whatever
+                providers the machine is already configured with, so prompts may leave this
+                machine; <strong>Ollama</strong> runs entirely local. Which one is used is set by{" "}
+                <Code>PSYCHO_LLM_PROVIDER</Code>, and the backend is picked per model. No
+                provider credential is ever stored in this repository.
               </li>
               <li>
                 <strong>Persistence</strong> — MongoDB, with an automatic in-memory{" "}
@@ -319,8 +323,11 @@ export default function PaperPage() {
           <Section n="6" title="The Semantic Layer (LLM Integration)">
             <p>
               All semantic content — names, descriptions, dates, durations, the global summary — is
-              produced by a single constrained LLM call. Asking for the entire tree at once, rather
-              than node-by-node, keeps inference tractable on CPU.
+              produced by a single LLM call. Asking for the entire tree at once, rather
+              than node-by-node, keeps inference tractable. How many levels it writes is set by{" "}
+              <Code>PSYCHO_SEMANTIC_MAX_DEPTH</Code> (default 4): at <Code>depth = 4</Code> that
+              is 3 + 9 + 27 + 81 = 120 authored events, and any level below that is filled from
+              the templates instead.
             </p>
             <p>The model receives a strict JSON contract:</p>
             <Formula>{`{ "summary": "...", "events": [
@@ -329,11 +336,17 @@ export default function PaperPage() {
     "year": 2029, "date": "Nov 2029", "duration": "6 months" }, ... ] }`}</Formula>
             <p>
               The events form a flat, ordered list: <Code>3^1</Code> entries at level 1, then{" "}
-              <Code>3^2</Code> at level 2, grouped in threes by parent, each triple ordered{" "}
-              [continuation, highest, lowest]. The prompt forbids generic filler, requires real
-              named actors, and — critically — instructs the model to treat the retrieved
-              real-world caps as inviolable, never emitting a quantity above 100% of an established
-              total.
+              <Code>3^2</Code> at level 2, and so on up to the semantic depth, grouped in threes
+              by parent, each triple ordered [continuation, highest, lowest]. The prompt forbids
+              generic filler, requires real named actors, and — critically — instructs the model
+              to treat the retrieved real-world caps as inviolable, never emitting a quantity
+              above 100% of an established total.
+            </p>
+            <p>
+              On Ollama the JSON contract is also enforced as a grammar constraint, so output is
+              valid by construction. The OpenCode one-shot API has no such field, so there the
+              schema travels in the prompt and validation is applied after parsing — which is why
+              the salvage path below is not merely a fallback but a routine one.
             </p>
             <p>
               Because CPU generation can be truncated mid-document, parsing is{" "}
@@ -399,6 +412,10 @@ export default function PaperPage() {
                     ["—", "Radiant reinforcement", "+0.25 / +0.15 / −0.10"],
                     ["M", "Prediction rate limit", "6 / 60 s"],
                     ["—", "Branching factor", "3"],
+                    ["—", "Levels the LLM writes (env)", "PSYCHO_SEMANTIC_MAX_DEPTH = 4"],
+                    ["—", "Actor influence shift (env)", "PSYCHO_ACTOR_SHIFT = 0.5"],
+                    ["—", "Beta interval strength (env)", "PSYCHO_UNCERTAINTY_STRENGTH = 6"],
+                    ["—", "OpenCode probe / budget", "60 s, then 3 s per node"],
                   ].map(([s, m, v]) => (
                     <tr key={m} className="border-t border-border">
                       <td className="px-3 py-2 text-primary">{s}</td>
@@ -414,59 +431,127 @@ export default function PaperPage() {
           <Section n="10" title="Limitations and Ethics">
             <p>
               Psychohistory is fiction; this system is an exploratory reasoning aid, not an oracle.
-              Probabilities are heuristic and reflect modelling choices, not measured frequencies.
-              LLM narratives can inherit bias from their training data and from retrieved sources.
-              The engine reduces — but cannot eliminate — hallucination through grounding and
-              numeric caps. Outputs should inform human judgement, never replace it, and must not
-              be used to defame real individuals or influence sensitive decisions.
+              Branch probabilities are heuristic and reflect modelling choices; their calibration
+              is now <em>measured</em> against resolved events rather than asserted, and that
+              measurement is published in section 11 — including where it is poor. LLM narratives
+              can inherit bias from their training data and from retrieved sources. The engine
+              reduces — but cannot eliminate — hallucination through grounding and numeric caps.
+            </p>
+            <p>
+              Point-in-time evaluation removes evidence published after the forecast date, but it
+              cannot remove the model&apos;s own memory of what happened, so reported scores are an
+              upper bound on forecasting skill rather than an unbiased measurement. This is stated
+              wherever the numbers appear, because a backtest that quietly benefits from
+              hindsight is worse than no backtest.
+            </p>
+            <p>
+              Outputs should inform human judgement, never replace it, and must not be used to
+              defame real individuals or influence sensitive decisions.
             </p>
           </Section>
 
-          <Section n="11" title="Future Work and Roadmap">
+          <Section n="11" title="What Is Built, and What Is Left">
             <p>
-              The current engine is deliberately minimal and fully transparent. A candid
-              assessment identifies the following as the highest-value next steps, tracked in
-              the project&apos;s <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[12px] text-primary">ROADMAP.md</code>:
+              Much of what an earlier revision of this paper listed as future work has since been
+              implemented. The honest remainder is set out below; the itemised checklist lives in{" "}
+              <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[12px] text-primary">ROADMAP.md</code>.
             </p>
+
             <p>
-              <strong>A real time axis and hazard models.</strong> The core gap is that the
-              mathematics is currently time‑blind. We should attach a continuous time axis and a{" "}
-              <em>hazard rate</em> <span className="font-mono">h(t)</span> per event, so the engine
-              can express &quot;overdue&quot; phenomena: the longer an improbable event fails to
-              occur, the higher its conditional probability becomes. A Weibull hazard
-            </p>
-            <Formula label="11.1">{`h(t) = (k/λ)(t/λ)^(k−1)`}</Formula>
-            <p>
-              with shape <span className="font-mono">k &gt; 1</span> models an increasing hazard
-              (a wearing‑out / renewal process), while <span className="font-mono">k = 1</span>{" "}
-              recovers the memoryless Poisson case and <span className="font-mono">k &lt; 1</span>{" "}
-              the &quot;risk decays with calm&quot; regime. Rare, high‑impact (&quot;black swan&quot;)
-              events should have their impact modelled with fat‑tailed distributions and Extreme
-              Value Theory, with probability and severity treated as separate axes.
+              <strong>Implemented.</strong>
             </p>
             <ul className="ml-4 list-disc space-y-1.5">
               <li>
-                <strong>Actors and &quot;heroes&quot;.</strong> Model key individuals and institutions as
-                first‑class entities — power, tenure, ideology — and give them a leader‑departure
-                hazard and an influence weight that can shift a node&apos;s branch probabilities.
-                A single decision by a pivotal actor can redefine the whole trajectory.
+                <strong>Time axis and hazard models.</strong> A Weibull hazard, renewal processes
+                and self-exciting Hawkes clustering per event class, so &quot;overdue&quot;
+                phenomena can be expressed: the longer an improbable event fails to occur, the
+                higher its conditional probability becomes.
               </li>
               <li>
-                <strong>Event coupling and cascades.</strong> Replace independent branching with
-                conditioned probabilities <span className="font-mono">P(child | parent)</span> and
-                contagion dynamics (self‑exciting Hawkes processes, SIR‑like diffusion) so events
-                genuinely cause and amplify one another.
+                <strong>Actors as first-class entities.</strong> Power, tenure and ideology, a
+                Gompertz&ndash;Makeham leader-departure hazard, an influence weight that shifts a
+                branch in log-odds space, and a Banzhaf index for who is pivotal in a coalition.
               </li>
               <li>
-                <strong>Calibration and evaluation.</strong> Add Bayesian priors, Monte Carlo
-                uncertainty intervals, and a backtesting harness scored with Brier score and
-                calibration curves — without which no claim of improvement can be made.
+                <strong>Event coupling and cascades.</strong> Conditioned{" "}
+                <span className="font-mono">P(child | parent)</span>, noisy-OR/AND for multiple
+                causes, and SIR-style contagion instead of independent gambles.
               </li>
               <li>
-                <strong>Structured decoding and grounding.</strong> Constrain the LLM with
-                JSON‑schema / grammar decoding, and attach verifiable source citations to every
-                event.
+                <strong>Uncertainty and evaluation.</strong> Beta priors, Monte Carlo intervals,
+                ensembles and HMMs; a labelled dataset with Brier score, log loss and calibration
+                curves; and a point-in-time backtest that removes evidence published after the
+                forecast date so the model cannot read the answer.
               </li>
+              <li>
+                <strong>Structured decoding and citations.</strong> A JSON-schema constraint on
+                Ollama, plus a source citation attached to every event.
+              </li>
+              <li>
+                <strong>A second inference backend.</strong> OpenCode routes to whatever providers
+                the machine is configured with, keeping any credential out of this repository.
+              </li>
+            </ul>
+
+            <p className="mt-4">
+              <strong>Measured, not asserted.</strong> Scored against 100 resolved events spanning
+              2600&nbsp;BC to today, with post-cutoff evidence removed:
+            </p>
+
+            <div className="overflow-hidden rounded-lg border border-border">
+              <table className="w-full text-[13px]">
+                <thead className="bg-secondary/60 text-left text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Set</th>
+                    <th className="px-3 py-2 font-medium">Brier</th>
+                    <th className="px-3 py-2 font-medium">Skill vs base rate</th>
+                    <th className="px-3 py-2 font-medium">AUC</th>
+                    <th className="px-3 py-2 font-medium">Mean |p&minus;y|</th>
+                  </tr>
+                </thead>
+                <tbody className="font-mono">
+                  {[
+                    ["contemporary (50)", "0.1217", "+0.484", "0.934", "0.247"],
+                    ["ancient (50)", "0.2179", "+0.054", "0.808", "0.386"],
+                  ].map(([s, b, k, a, d]) => (
+                    <tr key={s} className="border-t border-border">
+                      <td className="px-3 py-2 font-sans text-foreground">{s}</td>
+                      <td className="px-3 py-2">{b}</td>
+                      <td className="px-3 py-2">{k}</td>
+                      <td className="px-3 py-2">{a}</td>
+                      <td className="px-3 py-2">{d}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-2 text-[13px] text-muted-foreground">
+              Positive skill means the engine beats always answering the base rate. It does not
+              peek: it assigns 0.07 to a 2020 vaccine and 0.30 to an impeachment it knows
+              happened. The remaining weakness is concentrated in contingent events &mdash; of the
+              fourteen misses of 0.70 or more, thirteen are things that did happen.
+            </p>
+
+            <p className="mt-4">
+              <strong>Still open.</strong>
+            </p>
+            <ul className="ml-4 list-disc space-y-1.5">
+              <li>
+                <strong>Calibration is measured, and the correction is fitted, but neither reaches
+                production.</strong> <span className="font-mono">evaluation/calibration.py</span>{" "}
+                fits a two-parameter Platt correction to the backtest pairs and the harness reports
+                what it would recover — on the ancient set, mean p 0.42 → 0.63 against a base rate
+                of 0.64, Brier 0.218 → 0.161, ECE 0.229 → 0.108. It is deliberately reported
+                rather than applied: fitting needs ground truth, and the tree&apos;s branch
+                probabilities have none. Wiring it in is the highest-value remaining work.
+              </li>
+              <li>
+                The <span className="font-mono">_compute_probability</span> coefficients are
+                pinned by tests of their <em>properties</em> (monotonicity, bounds, ordering)
+                rather than calibrated against observed frequencies.
+              </li>
+              <li>No self-consistency sampling, multi-step planning, or cross-model critique.</li>
+              <li>No frontend unit tests; the CI covers type-checking, linting and the build.</li>
             </ul>
           </Section>
 
@@ -474,9 +559,17 @@ export default function PaperPage() {
             <ol className="ml-4 list-decimal space-y-1.5 text-[13px] text-muted-foreground">
               <li>I. Asimov, <em>Foundation</em>. Gnome Press, 1951.</li>
               <li>G. Marsaglia, &quot;Evaluating the Normal Distribution,&quot; <em>J. Stat. Soft.</em>, 2004.</li>
+              <li>W. Weibull, &quot;A Statistical Distribution Function of Wide Applicability,&quot; <em>J. Appl. Mech.</em>, 1951. <span className="italic">(hazard model, temporal.py)</span></li>
+              <li>A. G. Hawkes, &quot;Point Processes and Irregularities,&quot; <em>J. R. Stat. Soc. B</em>, 1971. <span className="italic">(self-exciting clustering, temporal.py)</span></li>
+              <li>G. W. Brier, &quot;Verification of Forecasts Expressed in Terms of Probability,&quot; <em>Mon. Wea. Rev.</em>, 1950. <span className="italic">(Brier score, metrics.py)</span></li>
+              <li>T. Gneiting and A. E. Raftery, &quot;Strictly Proper Scoring Rules, Prediction, and Estimation,&quot; <em>J. Am. Stat. Assoc.</em>, 2007. <span className="italic">(log loss, calibration)</span></li>
+              <li>B. Gompertz, &quot;On the Nature of the Function Expressive of the Law of Human Mortality,&quot; <em>Phil. Trans. R. Soc.</em>, 1825. <span className="italic">(leader-departure hazard, actors.py)</span></li>
+              <li>J. F. Banzhaf, &quot;Weighted Voting Doesn&apos;t Work,&quot; <em>Rutgers Law Review</em>, 1965. <span className="italic">(coalition power index, actors.py)</span></li>
+              <li>N. Metropolis and S. Ulam, &quot;The Monte Carlo Method,&quot; <em>J. Am. Stat. Assoc.</em>, 1949. <span className="italic">(uncertainty propagation, uncertainty.py)</span></li>
               <li>Google News RSS Search API. news.google.com</li>
               <li>Wikimedia REST API and Action API. wikimedia.org</li>
               <li>Ollama — local large-language-model runtime. ollama.com</li>
+              <li>OpenCode — agent runtime with a local HTTP API over configured model providers. opencode.ai</li>
             </ol>
           </Section>
 

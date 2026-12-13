@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   BrainCircuit,
@@ -38,10 +38,32 @@ const EXAMPLES = [
   "Spain snap general election 29 November 2026 and the role of Vox",
 ];
 
+/** Expected wall-clock time per depth, from measured runs (not a guess).
+ *
+ * Observed: depth 2 (12 events) took 104s, 110s and 257s; depth 4 (120
+ * events) took 695s and 853s. Intermediate depths are interpolated and the
+ * top of the range is honest rather than reassuring — a user who is told
+ * "5-8 minutes" waits calmly, one who is told "a moment" gives up at 90s.
+ */
+const ETA_BY_DEPTH: Record<number, string> = {
+  1: "about 1 min",
+  2: "2–4 min",
+  3: "5–8 min",
+  4: "12–15 min",
+  5: "20+ min",
+};
+
+function formatElapsed(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
 export default function Home() {
   const [prompt, setPrompt] = useState("");
   const [depth, setDepth] = useState(2);
   const [loading, setLoading] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState<PredictionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [models, setModels] = useState<string[]>([]);
@@ -49,6 +71,43 @@ export default function Home() {
   const [model, setModel] = useState<string>("");
   const [sources, setSources] = useState<UserSource[]>([]);
   const [showSources, setShowSources] = useState(false);
+
+  // A depth-4 forecast authors 120 events and takes minutes. Without a clock
+  // the user sees only a disabled button and cannot tell a slow run from a
+  // hung one, so the wait is shown as elapsed time against an expected range.
+  // The counter is zeroed in run() rather than here: setting state
+  // synchronously inside an effect is what the lint rule forbids.
+  useEffect(() => {
+    if (!loading) return;
+    const started = Date.now();
+    const id = setInterval(
+      () => setElapsed(Math.round((Date.now() - started) / 1000)),
+      1000,
+    );
+    return () => clearInterval(id);
+  }, [loading]);
+
+  // 40+ identifiers in one flat <select> means scrolling past an undifferentiated
+  // list where "opencode-go/mimo-v2.6-flash" and "opencode/mimo-v2.6-flash" are
+  // indistinguishable. Group by provider and show the bare model name inside the
+  // group: the group label carries the namespace, and the option value stays the
+  // full identifier the API expects.
+  const modelGroups = useMemo(() => {
+    const byProvider = new Map<string, Map<string, string>>();
+    for (const id of models) {
+      const sep = id.indexOf("/");
+      const provider = sep > 0 ? id.slice(0, sep) : "ollama";
+      const label = sep > 0 ? id.slice(sep + 1) : id;
+      if (!byProvider.has(provider)) byProvider.set(provider, new Map());
+      byProvider.get(provider)!.set(label, id);
+    }
+    return [...byProvider.entries()].map(([provider, entries]) => ({
+      provider,
+      options: [...entries.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([label, id]) => ({ label, id })),
+    }));
+  }, [models]);
 
   useEffect(() => {
     fetchModels()
@@ -91,6 +150,7 @@ export default function Home() {
   async function run() {
     if (!prompt.trim() || loading) return;
     setLoading(true);
+    setElapsed(0);
     setError(null);
     try {
       const res = await generatePrediction(prompt, depth, model || undefined, sources);
@@ -183,16 +243,29 @@ export default function Home() {
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
                   className="bg-transparent text-sm text-foreground outline-none"
+                  aria-label="Model to use for this prediction"
                 >
                   {models.length === 0 && (
                     <option value="">
-                      {modelsLoaded ? "no local models" : "loading models..."}
+                      {modelsLoaded ? "no models available" : "loading models..."}
                     </option>
                   )}
-                  {models.map((m) => (
-                    <option key={m} value={m} className="bg-card text-foreground">
-                      {m}
-                    </option>
+                  {modelGroups.map((group) => (
+                    <optgroup
+                      key={group.provider}
+                      label={`${group.provider} (${group.options.length})`}
+                      className="bg-card text-foreground"
+                    >
+                      {group.options.map((opt) => (
+                        <option
+                          key={opt.id}
+                          value={opt.id}
+                          className="bg-card text-foreground"
+                        >
+                          {opt.label}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -214,7 +287,11 @@ export default function Home() {
               <Button onClick={run} disabled={loading || !prompt.trim()} size="lg">
                 {loading ? (
                   <>
-                    <Loader2 className="size-4 animate-spin" /> Computing...
+                    <Loader2 className="size-4 animate-spin" />
+                    Computing… {formatElapsed(elapsed)}
+                    <span className="ml-1 text-xs opacity-70">
+                      of ~{ETA_BY_DEPTH[depth] ?? "a few minutes"}
+                    </span>
                   </>
                 ) : (
                   <>
@@ -223,6 +300,13 @@ export default function Home() {
                 )}
               </Button>
             </div>
+            {loading && (
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                {depth >= 4
+                  ? `Depth ${depth} authors ${3 ** 1 + 3 ** 2 + 3 ** 3 + 3 ** 4} events — this is the slow path.`
+                  : `Depth ${depth} builds ${[1, 2, 3, 4, 5].slice(0, depth).reduce((n, l) => n + 3 ** l, 0)} events.`}
+              </p>
+            )}
           </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5">

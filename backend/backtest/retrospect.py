@@ -51,7 +51,7 @@ from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from evaluation import metrics
+from evaluation import calibration, metrics
 from evaluation.dataset import DATASET
 from evaluation.historical import ANCIENT, HISTORICAL
 from psychohistory.services import llm
@@ -181,6 +181,13 @@ def score(results: List[Dict[str, object]]) -> Dict[str, object]:
     summary = metrics.summarize(ps, ys)
     summary["scored"] = len(scored)
     summary["failed"] = len(results) - len(scored)
+    # How much of the error is a fixable calibration shift rather than bad
+    # ranking. Reported, not applied: fitting needs ground truth, and the
+    # tree's branch probabilities have none to fit against.
+    try:
+        summary["calibration"] = calibration.evaluate(ps, ys)
+    except ValueError:
+        summary["calibration"] = None
     return summary
 
 
@@ -229,6 +236,25 @@ def render(results: List[Dict[str, object]], summary: Dict[str, object]) -> str:
         "(0.5 = no discrimination)",
         f"ece               : {summary.get('ece', 0):.4f}   (0 = perfectly calibrated)",
         "",
+    ]
+
+    cal = summary.get("calibration")
+    if cal:
+        lines += [
+            "If the bias were corrected (Platt scaling, fitted on these very events):",
+            f"  mean p           : {cal['mean_p_raw']:.3f} -> {cal['mean_p_calibrated']:.3f}"
+            f"  (base rate {cal['base_rate']:.3f})",
+            f"  brier            : {cal['brier_raw']:.4f} -> {cal['brier_calibrated']:.4f}"
+            f"  ({cal['improvement']:+.4f})",
+            f"  ece              : {cal['ece_raw']:.4f} -> {cal['ece_calibrated']:.4f}",
+            "  Reported, not applied: this fits on the test events themselves, so it",
+            "  shows how much of the error is a fixable shift rather than a ranking",
+            "  failure. Production probabilities are untouched — the tree's branches",
+            "  have no ground truth to fit against.",
+            "",
+        ]
+
+    lines += [
         "Reading it:",
         "  brier_skill > 0 and auc > 0.5  -> adds signal beyond the base rate",
         "  brier_skill <= 0               -> no better than guessing the base rate",
