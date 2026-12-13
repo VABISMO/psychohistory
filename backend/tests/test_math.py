@@ -9,6 +9,7 @@ from psychohistory.services.predictor import (
     _compute_probability,
     _build_tree,
     _apply_coupling,
+    _apply_actor_influence,
     _attach_uncertainty,
     _repair_and_load,
     _brace_extract_objects,
@@ -398,6 +399,67 @@ def test_build_tree_still_deterministic_shape():
         return sum(1 + count(n.children) for n in ns)
 
     assert count(nodes) == 39
+
+
+def test_nodes_carry_all_three_branch_probabilities():
+    """The optimistic/pessimistic pair used to be discarded, so the UI
+    re-derived them with constants that disagreed with the model — it showed
+    76% where the model had computed 57%."""
+    nodes = _build_tree("test prompt", 2)
+    assert nodes, "el árbol debería tener raíces"
+    checked = 0
+    for node in nodes:
+        triple = _compute_probability(
+            node.event.magnitude, node.event.trend, node.event.radiant, node.depth - 1
+        )
+        assert node.p_max is not None and node.p_min is not None, node.id
+        assert node.p_min <= node.p_max, f"min {node.p_min} > max {node.p_max}"
+        # A freshly built node has not been coupled or shifted yet, so it must
+        # match the model exactly.
+        assert abs(node.stability_index - triple[0]) < 1e-9
+        assert abs(node.p_max - triple[1]) < 1e-9
+        assert abs(node.p_min - triple[2]) < 1e-9
+        checked += 1
+        if checked >= 6:
+            break
+
+
+def test_branch_probabilities_stay_valid_after_coupling_and_actors():
+    """Coupling and actor influence move stability_index; they must move the
+    other two with it, or the three would disagree about the same node."""
+    nodes = _build_tree("test prompt", 3)
+    _apply_coupling(nodes)
+    _apply_actor_influence(nodes)
+
+    seen = 0
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        stack.extend(node.children)
+        if node.p_max is None or node.p_min is None:
+            continue
+        for value in (node.stability_index, node.p_max, node.p_min):
+            assert 0.0 <= value <= 1.0, f"fuera de rango: {value}"
+        assert node.p_min <= node.p_max, f"min {node.p_min} > max {node.p_max}"
+        seen += 1
+    assert seen > 0, "ningún nodo con hermanos tras los ajustes"
+
+
+def test_legacy_nodes_without_sibling_probabilities_still_load():
+    """Predictions saved before p_max/p_min existed must keep loading."""
+    from psychohistory.models import PredictionNode
+
+    legacy = PredictionNode(
+        id="x", depth=1, branch_type="same",
+        event=_build_tree("t", 1)[0].event,
+        stability_index=0.6,
+    )
+    assert legacy.p_max is None and legacy.p_min is None
+    # and a modern one round-trips through JSON with them intact
+    modern = _build_tree("t", 1)[0]
+    again = PredictionNode.model_validate(modern.model_dump())
+    assert again.p_max == modern.p_max
+    assert again.p_min == modern.p_min
 
 
 if __name__ == "__main__":
