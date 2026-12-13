@@ -43,6 +43,8 @@ import itertools
 import math
 from typing import Dict, List, Optional, Sequence
 
+from .mathutil import clamp01 as _clamp01
+
 _EPS = 1e-12
 
 # Gompertz-Makeham defaults, chosen so annual mortality is ~3% at 60 and ~18%
@@ -66,9 +68,6 @@ ROLE_WEIGHTS: Dict[str, float] = {
 
 LOGIT_SCALE = 1.2
 
-
-def _clamp01(x: float) -> float:
-    return max(0.0, min(1.0, float(x)))
 
 
 def _sigmoid(x: float) -> float:

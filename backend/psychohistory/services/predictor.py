@@ -6,10 +6,11 @@ import random
 import re
 import uuid
 import time
+from datetime import date
 from typing import List, Optional, Tuple
 from ..models import PredictionResult, PredictionNode, Event, TemporalInfo, Actor, Citation
 from ..config_db import coll
-from .limiter import ollama_bottleneck, with_retries
+from .limiter import inference_bottleneck, with_retries
 from . import temporal as temporal_math
 from . import coupling as coupling_math
 from . import actors as actors_math
@@ -17,28 +18,45 @@ from . import uncertainty as uncertainty_math
 from . import schema as schema_math
 from . import constraints as constraints_math
 from . import grounding as grounding_math
+from . import llm, ollama_provider
+from .templates import (
+    MONTHS,
+    NEUTRAL_ACTOR,
+    ROOT_DESCS,
+    ROOT_NAMES,
+    TOPIC_DESCS,
+    TOPIC_NAMES,
+)
 
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-DEFAULT_MODEL = "llama3"
+from .mathutil import clamp01 as _clamp01
 
-# How long Ollama keeps a model resident after a request. On a RAM-constrained
-# box (CPU inference, 15 GB) keeping several large models alive at once causes
-# swap thrashing, so a shorter default is used. Configure with PSYCHO_KEEP_ALIVE
-# (e.g. "30s", "5m", "-1" to keep forever).
-OLLAMA_KEEP_ALIVE = os.getenv("PSYCHO_KEEP_ALIVE", "5m")
+# Inference backend selection lives in services/llm.py: it owns registration
+# order, routing and the default model, so the API request default, the UI
+# dropdown and the search layer cannot drift apart. Re-exported here because
+# main.py and the tuning docs refer to it by this name.
+LLM_PROVIDER = llm.PROVIDER_MODE
 
-# When true (default), any *other* model Ollama has resident is unloaded before
-# a prediction runs, so only a single model is ever held in memory at a time.
-# Disable with PSYCHO_SINGLE_MODEL=0.
-SINGLE_MODEL = os.getenv("PSYCHO_SINGLE_MODEL", "1").lower() not in ("0", "false", "no", "off")
+
+def _env_number(name: str, default: float) -> float:
+    """Read a numeric setting, falling back when it is unset or malformed.
+
+    A typo in .env must not crash the app at import time, so anything that does
+    not parse as a number silently becomes the documented default.
+    """
+    try:
+        return float(os.getenv(name, ""))
+    except (TypeError, ValueError):
+        return default
 
 # ROADMAP section A: temporal / rare-event enrichment. Additive and flag-gated;
 # set PSYCHO_TEMPORAL=0 to disable and restore the exact previous behaviour.
 TEMPORAL_ENABLED = os.getenv("PSYCHO_TEMPORAL", "1").lower() not in ("0", "false", "no", "off")
-EPOCH_YEAR = 2026
 
-
-PREFERRED_MODELS = ["llama3", "llama3:latest", "llama3.1", "gemma4:latest", "gemma4"]
+# Anchor for synthetic timelines and for "how far from now" horizons. Derived
+# from the clock instead of written down, so the engine does not quietly start
+# emitting a stale year once the calendar rolls over. The accepted range lives
+# in schema.py alongside the JSON-schema bound it must agree with.
+EPOCH_YEAR = date.today().year
 
 # When enabled, a child's probability is conditioned on its parent's (section C).
 COUPLING_ENABLED = os.getenv("PSYCHO_COUPLING", "1").lower() not in ("0", "false", "no", "off")
@@ -46,11 +64,11 @@ COUPLING_ENABLED = os.getenv("PSYCHO_COUPLING", "1").lower() not in ("0", "false
 # ROADMAP section B: named actors parsed from the model and their leverage used
 # to nudge branch probabilities. Set PSYCHO_ACTORS=0 for the previous behaviour.
 ACTORS_ENABLED = os.getenv("PSYCHO_ACTORS", "1").lower() not in ("0", "false", "no", "off")
-ACTOR_SHIFT_STRENGTH = 0.5
+ACTOR_SHIFT_STRENGTH = _env_number("PSYCHO_ACTOR_SHIFT", 0.5)
 
 # ROADMAP section D: a Beta credible interval around each event's probability.
 UNCERTAINTY_ENABLED = os.getenv("PSYCHO_UNCERTAINTY", "1").lower() not in ("0", "false", "no", "off")
-UNCERTAINTY_STRENGTH = 6.0
+UNCERTAINTY_STRENGTH = _env_number("PSYCHO_UNCERTAINTY_STRENGTH", 6.0)
 
 # ROADMAP section F: constrain decoding with a JSON schema (Ollama structured
 # outputs). PSYCHO_SCHEMA=0 falls back to the plain "json" format.
@@ -63,66 +81,31 @@ GROUNDING_ENABLED = os.getenv("PSYCHO_GROUNDING", "1").lower() not in ("0", "fal
 CITATIONS_ENABLED = os.getenv("PSYCHO_CITATIONS", "1").lower() not in ("0", "false", "no", "off")
 
 
+# --- inference backend delegation -------------------------------------------
+# The catalogue, routing and model choice live in services/llm.py. These thin
+# wrappers preserve the historical names that main.py, the tuning docs and the
+# test suite refer to -- test_user_sources patches _get_available_models to
+# force the mathematical fallback -- so the seams stay where callers expect.
+
+
 def _get_available_models() -> List[str]:
-    try:
-        resp = httpx.get(f"{OLLAMA_HOST}/api/tags", timeout=5.0)
-        if resp.status_code == 200:
-            data = resp.json()
-            return [m["name"] for m in data.get("models", [])]
-    except Exception:
-        pass
-    return []
+    """Model identifiers from every registered backend, OpenCode first."""
+    return llm.available_models()
+
+
+def _is_opencode_model(model: str) -> bool:
+    """True when ``model`` must be served by the OpenCode service."""
+    return llm.is_opencode_model(model)
 
 
 def _pick_model(available: List[str]) -> str:
-    """Pick the fastest/most suitable available model."""
-    for pref in PREFERRED_MODELS:
-        if pref in available:
-            return pref
-    for m in available:
-        if "mimo" not in m:
-            return m
-    return available[0] if available else DEFAULT_MODEL
-
-
-def _loaded_models() -> List[str]:
-    """Names of the models Ollama currently holds in memory (``/api/ps``)."""
-    try:
-        resp = httpx.get(f"{OLLAMA_HOST}/api/ps", timeout=5.0)
-        if resp.status_code == 200:
-            data = resp.json()
-            return [
-                str(m.get("name") or m.get("model") or "")
-                for m in data.get("models", [])
-                if m.get("name") or m.get("model")
-            ]
-    except Exception:
-        pass
-    return []
+    """Model to serve a prediction when the caller did not name one."""
+    return llm.pick_model(available)
 
 
 def _unload_other_models(target: str) -> None:
-    """Free RAM by unloading every resident model except ``target``.
-
-    On a RAM-bound machine, switching models (e.g. llama3 -> gemma4) otherwise
-    leaves *both* resident until their keep-alive expires, which thrashes swap.
-    Best-effort: any failure is swallowed. Disabled with PSYCHO_SINGLE_MODEL=0.
-    """
-    if not SINGLE_MODEL:
-        return
-    base = (target or "").split(":")[0]
-    for name in _loaded_models():
-        if name == target or name.split(":")[0] == base:
-            continue
-        try:
-            httpx.post(
-                f"{OLLAMA_HOST}/api/generate",
-                json={"model": name, "prompt": "", "keep_alive": 0},
-                timeout=5.0,
-            )
-            print(f"[PREDICT] Unloaded resident model to free RAM: {name}")
-        except Exception as e:
-            print(f"[PREDICT] Could not unload {name} ({type(e).__name__})")
+    """Free RAM by unloading every other resident Ollama model (no-op elsewhere)."""
+    ollama_provider.unload_other_models(target)
 
 
 def _phi(x: float) -> float:
@@ -278,122 +261,30 @@ def _attach_grounding(event: Event) -> Event:
 # checked for uniqueness across the whole tree.
 # ---------------------------------------------------------------------------
 
-_NEUTRAL_ACTOR = "the incumbent"
-
-_MONTHS = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-]
-
-# Headlines used when a node has no inherited topic (roots and repairs).
-_ROOT_NAMES = {
-    "same": [
-        "Holding course: {actor}",
-        "{actor} keeps the situation stable",
-        "{actor} muddles through",
-        "No break in the status quo with {actor}",
-        "{actor} manages the fallout without changing course",
-        "Stalemate around {actor}",
-    ],
-    "max": [
-        "Breakthrough for {actor}",
-        "{actor} turns the situation around",
-        "{actor} lands the key deal",
-        "The odds shift in {actor}'s favour",
-        "{actor} emerges strengthened",
-        "A clear win for {actor}",
-    ],
-    "min": [
-        "Setback for {actor}",
-        "{actor} loses control",
-        "{actor} is overwhelmed by the backlash",
-        "The situation spirals against {actor}",
-        "{actor} is pushed aside",
-        "Pressure brings {actor} down",
-    ],
-}
-
-_ROOT_DESCS = {
-    "same": [
-        'Driven by "{scenario}", the situation holds: pressure on {actor} keeps the '
-        "outcome unresolved into {date}.",
-        'Driven by "{scenario}", {actor} keeps things stable but unchanged, and the '
-        "consequences only surface by {date}.",
-        'Driven by "{scenario}", nothing structural changes around {actor} before {date}.',
-    ],
-    "max": [
-        'Driven by "{scenario}", {actor} converts the moment into a durable gain, '
-        "visible by {date}.",
-        'Driven by "{scenario}", the balance shifts towards {actor} and the improvement '
-        "holds into {date}.",
-        'Driven by "{scenario}", {actor} lands the decisive breakthrough that changes '
-        "the outlook by {date}.",
-    ],
-    "min": [
-        'Driven by "{scenario}", {actor} faces the sharpest backlash as the situation '
-        "deteriorates by {date}.",
-        'Driven by "{scenario}", things break down around {actor}, with the worst of '
-        "the fallout by {date}.",
-        'Driven by "{scenario}", {actor} is left isolated and the damage lasts into {date}.',
-    ],
-}
-
-# Headlines for nodes that inherit a topic from their LLM-written ancestor.
-_TOPIC_NAMES = {
-    "same": [
-        "{actor} at the centre of the {topic} deadlock",
-        "No breakthrough: {topic} drags on with {actor}",
-        "Holding the line: {actor} on the {topic}",
-        "{Topic} drifts on as {actor} avoids a break",
-        "{actor} absorbs the pressure on the {topic}",
-        "Stalemate on the {topic} with {actor} in charge",
-    ],
-    "max": [
-        "Breakthrough: {actor} resolves the {topic}",
-        "{actor} turns the {topic} around",
-        "{Topic} ends in {actor}'s favour",
-        "{actor} lands the deal that settles the {topic}",
-        "{Topic} resolved as {actor} delivers",
-        "The {topic} breaks in {actor}'s favour",
-    ],
-    "min": [
-        "{actor} loses control of the {topic}",
-        "Crisis: the {topic} spirals beyond {actor}",
-        "{actor} is overwhelmed by the {topic}",
-        "The {topic} collapses while {actor} fails to respond",
-        "Backlash against {actor} over the {topic}",
-        "{actor} runs out of options on the {topic}",
-    ],
-}
-
-_TOPIC_DESCS = {
-    "same": [
-        "The {topic} continues without a decisive break: pressure on {actor} keeps the "
-        "outcome unresolved into {date}.",
-        "{actor} patches the immediate problems of the {topic}, but nothing structural "
-        "changes before {date}.",
-        "The status quo holds around {actor}, and the real consequences of the {topic} "
-        "surface by {date}.",
-    ],
-    "max": [
-        "In the optimistic branch {actor} breaks the {topic} deadlock, locking in the "
-        "gain by {date}.",
-        "{actor} lands a deal that settles the {topic}, with the benefits clearly "
-        "visible by {date}.",
-        "The {topic} resolves in {actor}'s favour and the improvement holds into {date}.",
-    ],
-    "min": [
-        "In the pessimistic branch the {topic} deteriorates as pressure on {actor} "
-        "grows by {date}.",
-        "{actor} fails to contain the {topic}, and the worst of the fallout hits by {date}.",
-        "The {topic} spirals into open conflict around {date}, leaving {actor} isolated.",
-    ],
-}
-
-# Capitalised runs of up to three words — candidate real-world names.
+# Capitalised runs of up to five words — candidate real-world names.
+# Lowercase connectives are allowed *inside* a run, otherwise Spanish names
+# such as "Banco de España" or "Unión General de Trabajadores" were truncated
+# at the article ("Banco"), which reads as nonsense in a headline.
+_CAP_WORD = r"[A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+"
+# Conjunctions are deliberately absent: "y"/"and" joins two separate things
+# rather than forming part of a name, and including them turned "Vox y PP"
+# into a single actor.
+_CONNECTIVE = r"(?:de|del|la|el|los|las|of|the|da|di|van|von)"
 _NAME_SEQ_RE = re.compile(
-    r"\b([A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+){0,2})\b"
+    rf"\b({_CAP_WORD}(?:\s+(?:{_CONNECTIVE}|{_CAP_WORD}))"
+    rf"(?:\s+(?:{_CONNECTIVE}|{_CAP_WORD})){{0,3}})\b"
 )
+
+# Parenthesised tail of a NEWS line: "(Publisher · date)".
+_PARENS = re.compile(r"\([^)]*\)")
+
+# Leading article of a proper name: "El Partido Popular" -> "Partido Popular".
+_LEADING_ARTICLE = re.compile(r"^(?:El|La|Los|Las|The|Le|Les)\s+")
+
+# Labels injected into the context are upper case with no prose in them
+# ("WIKIPEDIA; GOOGLE NEWS; WORLD BANK"). Requiring at least one lower-case
+# letter keeps them out of the actor pool without a blocklist.
+_HAS_LOWER = re.compile(r"[a-záéíóúñ]")
 
 # News/sentence vocabulary that must never be mistaken for an actor.
 _NAME_STOP = {
@@ -407,6 +298,11 @@ _NAME_STOP = {
     "Court", "Senate", "Congress", "January", "February", "March", "April",
     "June", "July", "August", "September", "October", "November", "December",
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    # Section markers injected into the context by search.py. They are
+    # capitalised multi-word phrases, so without these they matched the name
+    # regex and ended up in the actor pool as if they were people.
+    "User", "Recent", "Encyclopedic", "Available", "Sources", "Wikipedia",
+    "Scenario", "Context", "Pages", "Page",
 }
 
 # A bare person's/party's name used as a headline: exactly two capitalised
@@ -420,18 +316,45 @@ def _norm_name(name: str) -> str:
     return re.sub(r"\W+", " ", (name or "").lower()).strip()
 
 
-def _scenario_clause(prompt: str) -> str:
-    """First line/sentence of the scenario, used when there is no topic."""
-    text = re.split(r"[.!?\n]", (prompt or "").strip())[0].strip()
-    return text[:160] or "the scenario"
+
+
+
+# Our own headline prefixes. When a templated headline is reused as a topic for
+# deeper nodes these words leaked back in ("No breakthrough: italy and spain
+# keep"), which read as template noise rather than subject matter.
+_TEMPLATE_PREFIXES = (
+    "no breakthrough:", "breakthrough:", "crisis:", "holding the line:",
+    "stalemate on:", "backlash against:", "the status quo:", "setback for:",
+)
+
+# Function words a truncated headline must not end on: cutting mid-phrase left
+# topics dangling on an article or preposition ("...turns the italy and").
+_TRAILING_FUNCTION_WORDS = {
+    "the", "a", "an", "of", "in", "on", "to", "from", "with", "and", "or",
+    "for", "by", "at", "as", "into", "over", "that", "which", "after",
+    "before", "while", "around",
+}
 
 
 def _clean_topic(name: str, max_words: int = 6) -> str:
-    """Strip chain suffixes ("X — SAME (D3) — MAX (D4)") down to a topic."""
+    """Strip chain suffixes and template noise down to a usable topic.
+
+    Input is a headline such as ``"Crisis: the gas deadlock spirals — SAME (D3)"``.
+    The output keeps the original casing (lower-casing turned proper nouns into
+    "italy"/"usa" mid-sentence) and never ends on a function word.
+    """
     core = re.split(r"\s+—\s+", (name or "").strip())[0]
     core = re.sub(r"\s*\(D\d+\)", "", core)
+    lowered = core.lower()
+    for prefix in _TEMPLATE_PREFIXES:
+        if lowered.startswith(prefix):
+            core = core[len(prefix):].strip()
+            break
     words = core.split()
-    return " ".join(words[:max_words]).strip(" ,;:.-") or core.strip()[:60]
+    topic = " ".join(words[:max_words]).strip(" ,;:.-")
+    while topic and topic.split()[-1].lower() in _TRAILING_FUNCTION_WORDS:
+        topic = " ".join(topic.split()[:-1]).strip(" ,;:.-")
+    return topic or core.strip()[:60]
 
 
 def _child_topic(inherited_topic: str, event_name: str) -> str:
@@ -446,13 +369,19 @@ def _child_topic(inherited_topic: str, event_name: str) -> str:
 
 
 def _extract_names(texts: List[str], min_hits: int = 2) -> List[str]:
-    """Real-world names that recur in the texts, most frequent first."""
+    """Real-world names that recur in the texts, most frequent first.
+
+    The stop list is matched case-insensitively: the markers search.py injects
+    ("RECENT NEWS", "WIKIPEDIA") are upper case, and comparing them against a
+    title-case set let every section header into the actor pool.
+    """
+    stops = {w.lower() for w in _NAME_STOP}
     counts: dict = {}
     for text in texts or []:
         for m in _NAME_SEQ_RE.finditer(text or ""):
             seq = m.group(1).strip()
             first = seq.split()[0]
-            if first in _NAME_STOP:
+            if first.lower() in stops:
                 continue
             if len(seq.split()) == 1 and len(seq) < 5:
                 continue
@@ -463,6 +392,63 @@ def _extract_names(texts: List[str], min_hits: int = 2) -> List[str]:
 def _actor_object(name: str) -> Actor:
     role = "leader" if len(name.split()) >= 2 else "institution"
     return Actor(name=name[:120], role=role, influence=round(random.uniform(0.4, 0.8), 2))
+
+
+def _evidence_actors(context: Optional[List[str]],
+                     sources: Optional[List[dict]],
+                     prompt: str = "", limit: int = 8) -> List[str]:
+    """Concrete actor names for the mathematical fallback.
+
+    The fallback used to build its pool from the prompt alone, so a generic
+    lower-case prompt ("dime el futuro de españa") matched no capitalised
+    sequence at all, the pool came back empty, and every templated node fell
+    back to ``_NEUTRAL_ACTOR`` — the whole graph read as "the incumbent" and
+    the summary listed nothing but labels.
+
+    Retrieved evidence already contains the real names (news about Spain names
+    Sánchez, Feijóo, the Banco de España), so they are harvested here and the
+    LLM path's ``_actor_pool`` is no longer the only one that can find them.
+    The prompt leads because it names the subject of the forecast directly.
+    """
+    ordered = _extract_names([prompt], min_hits=1)
+
+    # Publisher strings ("NEWS · El País") are not actors. A name that is part
+    # of one is the outlet, not a person or institution in the scenario.
+    publishers = {(s.get("source") or "").lower() for s in sources or []}
+
+    texts: List[str] = []
+    for line in context or []:
+        if not line:
+            continue
+        # A NEWS line is "NEWS: <headline> (<publisher> · <date>)" — the
+        # parenthetical is the outlet, so it must not become an actor. Only
+        # NEWS lines are touched: WIKIPEDIA lines put the *article title* in
+        # parentheses, which is exactly what we want to keep.
+        if line.startswith("NEWS:"):
+            line = _PARENS.sub(" ", line)
+        # Section headers and all-caps label lines ("WIKIPEDIA; GOOGLE NEWS")
+        # carry no prose, only the names of the feeds themselves.
+        if line.startswith("---") or not _HAS_LOWER.search(line):
+            continue
+        texts.append(line)
+    for s in sources or []:
+        texts.append(f"{s.get('title') or ''} {s.get('snippet') or ''}")
+    if texts:
+        seen = {n.lower() for n in ordered}
+        for name in _extract_names(texts, min_hits=1):
+            name = _LEADING_ARTICLE.sub("", name).strip()
+            key = name.lower()
+            # Skip a longer form of a name already held ("Pedro Sánchez Pérez"
+            # when "Pedro Sánchez" is present): the short form is the one a
+            # headline should use.
+            if (not name or key in seen
+                    or any(key.startswith(a + " ") for a in seen)
+                    or any(key in pub for pub in publishers)):
+                continue
+            ordered.append(name)
+            seen.add(key)
+
+    return ordered[:limit]
 
 
 def _actor_pool(events, documents: Optional[List[str]] = None, prompt: str = "") -> List[str]:
@@ -504,21 +490,22 @@ def _synthetic_event(
 
     ``seen`` accumulates normalised names so no two nodes in the tree repeat.
     """
-    branch = branch if branch in _TOPIC_NAMES else "same"
+    branch = branch if branch in TOPIC_NAMES else "same"
     use_topic = bool(topic)
-    names = _TOPIC_NAMES[branch] if use_topic else _ROOT_NAMES[branch]
-    descs = _TOPIC_DESCS[branch] if use_topic else _ROOT_DESCS[branch]
-    actors = [a for a in (pool or []) if a] or [_NEUTRAL_ACTOR]
-    scenario = _scenario_clause(prompt)
-
-    tl = _clean_topic(topic).lower()
-    if tl.startswith("the "):
-        tl = tl[4:]
+    names = TOPIC_NAMES[branch] if use_topic else ROOT_NAMES[branch]
+    descs = TOPIC_DESCS[branch] if use_topic else ROOT_DESCS[branch]
+    actors = [a for a in (pool or []) if a] or [NEUTRAL_ACTOR]
+    # Keep the topic's original casing: lower-casing it turned proper nouns
+    # into "italy"/"sonatrach" mid-sentence. Only a leading article is dropped,
+    # matched case-insensitively so "The Gas Deal" still loses its "The".
+    tl = _clean_topic(topic)
+    if tl[:4].lower() == "the ":
+        tl = tl[4:].strip()
     Tl = tl[:1].upper() + tl[1:] if tl else ""
 
     start = len(seen) if seen is not None else random.randint(0, 10 ** 6)
     year = EPOCH_YEAR + level + random.randint(0, max(1, level * 2))
-    date = f"{random.choice(_MONTHS)} {year}"
+    date = f"{random.choice(MONTHS)} {year}"
 
     def fmt(actor: str) -> dict:
         return {
@@ -527,7 +514,6 @@ def _synthetic_event(
             "Topic": Tl,
             "date": date,
             "year": year,
-            "scenario": scenario,
         }
 
     name = desc = actor_name = None
@@ -537,7 +523,7 @@ def _synthetic_event(
         candidate = names[ni].format(**fmt(actors[ai])).strip()[:110].strip()
         if seen is None or _norm_name(candidate) not in seen:
             name = candidate
-            desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:600]
+            desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:schema_math.DESCRIPTION_MAX]
             actor_name = actors[ai]
             break
 
@@ -550,7 +536,7 @@ def _synthetic_event(
         while seen is not None and _norm_name(name) in seen:
             marker += 1
             name = f"{base} ({year} #{marker})"
-        desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:600]
+        desc = descs[ni % len(descs)].format(**fmt(actors[ai])).strip()[:schema_math.DESCRIPTION_MAX]
         actor_name = actors[ai]
 
     if seen is not None:
@@ -617,7 +603,7 @@ def _polish_event(
     if not actor and event.actors:
         actor = event.actors[0].name
     if not actor:
-        actor = pool[len(seen) % len(pool)] if pool else _NEUTRAL_ACTOR
+        actor = pool[len(seen) % len(pool)] if pool else NEUTRAL_ACTOR
 
     seed_topic = (topic or "") if bare else (_clean_topic(name) or topic)
     synth = _synthetic_event(
@@ -723,7 +709,7 @@ def _attach_citations(nodes: List[PredictionNode], sources: Optional[List[dict]]
         return
     try:
         citations = [
-            c for c in (grounding_math.normalize_citation(**s) for s in sources) if c
+            c for c in (grounding_math.citation_from_record(s) for s in sources) if c
         ]
         citations = grounding_math.dedupe_citations(citations)
         events = [n.event for n in _flatten_nodes(nodes)]
@@ -787,14 +773,28 @@ def _apply_actor_influence(nodes: List[PredictionNode]) -> None:
 
 
 def _fallback_summary(prompt: str, roots: List[PredictionNode]) -> str:
-    names = [r.event.name for r in roots[:3]]
-    joined = "; ".join(names) if names else "no dominant scenario"
-    return (
-        f"Most plausible trajectory for \"{prompt}\": the model identifies {joined}. "
-        "The probability of a continuation of the current trend is moderate to high, "
-        "with the optimistic branch concentrating around the strongest institutional "
-        "actors and the pessimistic branch around volatility and fragmentation."
-    )
+    """Summary used when the LLM could not produce one.
+
+    The previous version joined the three root *headlines* with semicolons and
+    prefaced them with "the model identifies" — a list of labels rather than a
+    forecast, and with template nodes it repeated the same actor three times.
+    Leading with the highest-probability branch's own description states what
+    actually happens and to whom; the other branches follow as the
+    alternatives, each with its probability so the ranking is readable.
+    """
+    if not roots:
+        return f"No scenario could be produced for \"{prompt}\"."
+
+    ranked = sorted(roots, key=lambda r: -(r.event.probability or 0.0))
+    lines = []
+    for index, node in enumerate(ranked):
+        event = node.event
+        label = "Most likely" if index == 0 else f"{node.branch_type} branch"
+        lines.append(
+            f"{label} ({(event.probability or 0.0):.0%}): "
+            f"{event.description or event.name}"
+        )
+    return " ".join(lines)
 
 
 def _citations_from(sources: Optional[List[dict]]) -> List[Citation]:
@@ -802,7 +802,7 @@ def _citations_from(sources: Optional[List[dict]]) -> List[Citation]:
     if not sources:
         return []
     try:
-        items = [c for c in (grounding_math.normalize_citation(**s) for s in sources) if c]
+        items = [c for c in (grounding_math.citation_from_record(s) for s in sources) if c]
         return grounding_math.dedupe_citations(items)
     except Exception:
         return []
@@ -824,9 +824,13 @@ def _user_source_lines(user_sources: Optional[List[dict]], limit: int = 8) -> Li
 
 
 def generate_prediction_fallback(prompt: str, depth: int, context: List[str], sources: Optional[List[dict]] = None) -> PredictionResult:
-    """Generate a prediction locally with the mathematical model (no Ollama)."""
+    """Generate a prediction locally with the mathematical model (no LLM)."""
     print("[PREDICT] Generating prediction with local mathematical model")
-    graph_nodes = _build_tree(prompt, depth)
+    # Harvest real names from the evidence that was already retrieved: without
+    # this the pool came only from the prompt, which for a generic lower-case
+    # scenario yields nothing and leaves every node saying "the incumbent".
+    pool = _evidence_actors(context, sources, prompt)
+    graph_nodes = _build_tree(prompt, depth, pool=pool or None)
     _apply_coupling(graph_nodes)
     _apply_actor_influence(graph_nodes)
     _attach_citations(graph_nodes, sources)
@@ -845,9 +849,6 @@ def generate_prediction_fallback(prompt: str, depth: int, context: List[str], so
         timestamp=time.time(),
     )
 
-
-def _clamp01(x: float) -> float:
-    return max(0.0, min(1.0, x))
 
 
 def _normalize_scale(value, default: float = 0.5) -> float:
@@ -916,13 +917,18 @@ def _normalize_bool(value) -> bool:
 
 
 def _normalize_year(value, depth: int) -> int:
+    """Accept a plausible model-emitted year, else  ``depth`` years from now.
+
+    Validated against the same bounds as the JSON schema (schema.YEAR_MIN..MAX)
+    so a year that passes schema validation is never silently replaced here.
+    """
     try:
         y = int(float(value))
-        if 2020 <= y <= 2200:
+        if schema_math.YEAR_MIN <= y <= schema_math.YEAR_MAX:
             return y
     except (TypeError, ValueError):
         pass
-    return 2026 + depth
+    return EPOCH_YEAR + depth
 
 
 def _brace_extract_objects(text: str) -> list:
@@ -1050,8 +1056,8 @@ def _build_event_from_raw(raw: dict, prompt: str, index: int, depth: int) -> Eve
     if not date:
         date = str(year)
     return Event(
-        name=str(name)[:200],
-        description=str(description)[:600],
+        name=str(name)[:schema_math.TITLE_MAX],
+        description=str(description)[:schema_math.DESCRIPTION_MAX],
         probability=_normalize_scale(raw.get("probability") or raw.get("probabilidad"), 0.5),
         magnitude=_normalize_scale(raw.get("magnitude") or raw.get("magnitud"), 0.5),
         trend=_normalize_trend(raw.get("trend") or raw.get("tendencia")),
@@ -1089,7 +1095,12 @@ def _group_events(raw_events: list, semantic_depth: int) -> dict:
     return flat
 
 
-SEMANTIC_MAX_DEPTH = 2
+# Levels the LLM writes itself; deeper nodes are filled by the templates below.
+# Raising this trades latency for variety: at depth 4 the model writes
+# 3+9+27+81 = 120 events instead of 12, which is what removes the formulaic,
+# repeated feel from the deep branches. Levels past this are still templated,
+# so the cap only matters for depth > SEMANTIC_MAX_DEPTH.
+SEMANTIC_MAX_DEPTH = int(_env_number("PSYCHO_SEMANTIC_MAX_DEPTH", 4))
 
 
 async def _llm_flat_tree(
@@ -1101,10 +1112,14 @@ async def _llm_flat_tree(
     user_sources: Optional[List[dict]] = None,
     external_facts: Optional[List[str]] = None,
     documents: Optional[List[str]] = None,
-) -> Tuple[dict, str]:
+    as_of: Optional[str] = None,
+) -> Tuple[dict, str, str]:
     """Build the semantic tree with a single LLM call.
 
-    Returns (flat_levels, summary) where flat_levels maps level -> [Event, ...].
+    Returns ``(flat_levels, summary, model_used)`` where flat_levels maps level
+    -> [Event, ...] and ``model_used`` is the identifier of the model that
+    actually produced the output (it can differ from ``model`` when the
+    OpenCode fallback chain substituted a slower default's replacement).
     """
     semantic_depth = min(depth, SEMANTIC_MAX_DEPTH)
     context_lines = [c.strip()[:150] for c in context[:5] if c and c.strip()]
@@ -1129,8 +1144,14 @@ async def _llm_flat_tree(
     doc_lines = [c.strip()[:600] for c in (documents or [])[:6] if c and c.strip()]
     doc_block = "\n".join(f"- {c}" for c in doc_lines) if doc_lines else "(none available)"
 
-    n1 = 3 ** 1
-    n2 = 3 ** 2
+    # Per-level event counts (3^1, 3^2, ...) for the levels the LLM writes.
+    # Kept as a list so the prompt scales to any semantic depth instead of
+    # hard-coding the two-level case.
+    level_counts = [3 ** lvl for lvl in range(1, semantic_depth + 1)]
+    total_nodes = sum(level_counts)
+    levels_sentence = ", ".join(
+        f'{c} events with "level": {lvl}' for lvl, c in enumerate(level_counts, 1)
+    )
     actors_field = (
         ', "actors": [{"name": "...", "role": "leader", "influence": 0.7, '
         '"age": 62, "tenure_years": 4}]'
@@ -1162,14 +1183,14 @@ async def _llm_flat_tree(
         "Output schema (exactly these keys):\n"
         f"{schema_hint}\n\n"
         "The \"events\" array is FLAT and in order. It must contain EXACTLY "
-        f"{n1} events with \"level\": 1, followed by {n2} events with \"level\": 2.\n"
+        f"{levels_sentence}.\n"
         "Structure grouping:\n"
         "- The 3 level-1 events are independent base scenarios: "
         "[continuation, HIGHEST-probability, LOWEST-probability].\n"
-        "- The 9 level-2 events come grouped in threes: the first 3 derive from "
-        "level-1 event 1, the next 3 from level-1 event 2, the last 3 from level-1 "
-        "event 3. Within each group of 3 the order is "
-        "[continuation, HIGHEST, LOWEST].\n\n"
+        "- Every deeper level comes grouped in threes: each group of 3 derives "
+        "from one event of the level directly above it, in the order "
+        "[continuation, HIGHEST, LOWEST]. Deeper events must be concrete "
+        "consequences of their parent, not restatements of it.\n\n"
         "CONTENT RULES (critical):\n"
         "- Write everything in ENGLISH.\n"
         "- Name REAL, verifiable actors: political parties, leaders, governments, "
@@ -1215,7 +1236,13 @@ async def _llm_flat_tree(
 
     user_msg = (
         f"Scenario to project: {prompt}\n"
-        f"Depth: {semantic_depth} levels.\n\n"
+        + (
+            f"Forecast date: {as_of}. Treat this as the present — use only what "
+            "was knowable by then and do not use any later event, result or "
+            "outcome, even if you are aware of it.\n"
+            if as_of else ""
+        )
+        + f"Depth: {semantic_depth} levels.\n\n"
         f"SOURCES PROVIDED BY THE USER — treat as authoritative evidence for this "
         f"scenario and prefer them over generic knowledge:\n{user_block}\n\n"
         f"EXTERNAL DATA (World Bank / IMF / prediction markets) — real figures, "
@@ -1225,16 +1252,21 @@ async def _llm_flat_tree(
         f"Real retrieved context (current news/data):\n{context_str}\n\n"
         f"REAL-WORLD LIMITS, TOTALS AND RECORDS fetched from the web — OBEY AS HARD CAPS:\n"
         f"{limits_block}\n\n"
-        f"Return exactly {n1 + n2} events: {n1} with level 1, {n2} with level 2, "
+        f"Return exactly {total_nodes} events ({levels_sentence}), "
         "plus the \"summary\" paragraph. Base the events on the context and keep every "
         "number within the limits above. Name who wins and the societal consequences."
     )
 
-    total_nodes = sum(3 ** l for l in range(1, semantic_depth + 1))
-    num_predict = min(1500, max(900, total_nodes * 110))
+    # Output budget must scale with the tree: the old 1500-token cap only ever
+    # covered the 12-event case, so deeper trees were silently truncated.
+    num_predict = min(16000, max(900, total_nodes * 110))
 
     # ROADMAP section F: constrain the decoder with a JSON schema so output is
     # valid by construction; the salvage parser stays as a fallback.
+    # Only Ollama accepts a schema in "format" — the OpenCode one-shot API has
+    # no such field, so for OpenCode the schema travels in the prompt instead
+    # (build_tree_schema output is embedded in system_prompt) and validation
+    # below still checks the parsed result.
     output_format: object = "json"
     if SCHEMA_ENABLED:
         try:
@@ -1243,46 +1275,59 @@ async def _llm_flat_tree(
             print(f"[PREDICT] schema build failed, using plain json ({type(e).__name__}: {e})")
             output_format = "json"
 
-    async def _call_ollama() -> dict:
-        async with httpx.AsyncClient(timeout=600.0) as client:
-            resp = await client.post(
-                f"{OLLAMA_HOST}/api/generate",
-                json={
-                    "model": model,
-                    "prompt": user_msg,
-                    "system": system_prompt,
-                    "format": output_format,
-                    "stream": False,
-                    "keep_alive": OLLAMA_KEEP_ALIVE,
-                    "options": {
-                        "temperature": 0.7,
-                        "num_predict": num_predict,
-                        "num_ctx": 4096,
-                        "num_thread": 12,
-                    },
-                },
-            )
-            resp.raise_for_status()
-            raw = resp.json().get("response", "{}")
-            return _repair_and_load(raw)
+    # Which model actually answered. OpenCode runs a chain in which the default
+    # is probed briefly and a fallback may take over, so the result must report
+    # the model that really produced the output rather than the one requested.
+    used_model = {"ref": model}
 
-    async with ollama_bottleneck:
-        # Only one model may stay resident: unloading any other before this call
-        # keeps peak RAM to a single model (avoids swap thrash on CPU boxes).
-        _unload_other_models(model)
+    async def _complete() -> dict:
+        """One completion through whichever backend owns ``model``.
+
+        OpenCode's one-shot API has no ``system`` field and no grammar
+        constraint: llm.generate folds the system prompt into the instruction
+        block and the schema travels in the prompt (it is already embedded in
+        system_prompt). Ollama receives both natively, including the JSON
+        schema in ``format``. The salvage parser below is the common recovery
+        path for either.
+        """
+        text, answered = await llm.generate(
+            user_msg,
+            model,
+            system=system_prompt,
+            output_format=output_format,
+            options={"num_predict": num_predict},
+            tree_nodes=total_nodes,
+        )
+        if answered != used_model["ref"]:
+            print(f"[PREDICT] model fell back: {used_model['ref']} -> {answered}")
+            used_model["ref"] = answered
+        return _repair_and_load(text)
+
+    async with inference_bottleneck:
+        if not _is_opencode_model(model):
+            # RAM policy: one local model resident at a time. OpenCode runs
+            # off-machine, so this does not apply to it.
+            _unload_other_models(model)
         parsed = await with_retries(
-            _call_ollama,
+            _complete,
             attempts=2,
             base_delay=3.0,
             on_retry=lambda n, e: print(
-                f"[PREDICT] Ollama retry {n}/2 ({type(e).__name__})"
+                f"[PREDICT] LLM retry {n}/2 ({type(e).__name__})"
             ),
         )
 
     if SCHEMA_ENABLED:
         problems = schema_math.validate_flat_tree(parsed, semantic_depth)
         if problems:
-            print(f"[PREDICT] schema warnings ({len(problems)}): {problems[:3]}")
+            # One line, grouped by kind: at depth 4 this was 274 messages and
+            # the first three told the caller nothing. Missing `level` is
+            # recoverable (grouping falls back to positional order) and is
+            # expected from OpenCode, whose API has no grammar constraint.
+            print(
+                f"[PREDICT] schema warnings ({len(problems)}): "
+                f"{schema_math.summarize_problems(problems)}"
+            )
 
     grouped = _group_events(parsed.get("events", []), semantic_depth)
     flat: dict = {}
@@ -1300,7 +1345,9 @@ async def _llm_flat_tree(
         + ", ".join(f"n{l}={len(flat.get(l, []))}/{3 ** l}" for l in range(1, semantic_depth + 1))
         + f", summary={len(parsed.get('summary', ''))} chars"
     )
-    return flat, parsed.get("summary", "")
+    # Third element reports which model actually answered: the OpenCode chain
+    # may have substituted the fallback for the requested default.
+    return flat, parsed.get("summary", ""), used_model["ref"]
 
 
 def _event_to_node(event: Event, level: int, parent_id: Optional[str], branch_type: str) -> PredictionNode:
@@ -1370,30 +1417,43 @@ def _assemble_tree(
     return roots
 
 
-async def generate_prediction_ollama(
+async def generate_prediction(
     prompt: str,
     depth: int,
     context: List[str],
-    model: str = DEFAULT_MODEL,
+    model: Optional[str] = None,
     constraints: Optional[List[str]] = None,
     sources: Optional[List[dict]] = None,
     user_sources: Optional[List[dict]] = None,
     external_facts: Optional[List[str]] = None,
     documents: Optional[List[str]] = None,
+    as_of: Optional[str] = None,
 ) -> PredictionResult:
-    """Try to generate a prediction via Ollama. Fall back to the math model on failure."""
+    """Generate a prediction with whichever LLM backend serves ``model``.
+
+    The backend is chosen per model (see ``LLM_PROVIDER``): OpenCode
+    identifiers route to the OpenCode service, everything else to local
+    Ollama. Any failure — unreachable service, bad model, malformed output —
+    degrades to the deterministic mathematical model so a forecast is always
+    returned.
+
+    ``as_of`` is a point-in-time cutoff already applied to ``context`` and
+    ``sources`` by the caller; here it only adds the corresponding instruction
+    to the prompt, so the model does not answer from memory of what happened.
+    """
     try:
         models = _get_available_models()
         if not models:
-            print("[PREDICT] Ollama not responding, using local mathematical model")
+            print("[PREDICT] No LLM backend available, using local mathematical model")
             return generate_prediction_fallback(prompt, depth, context, sources)
 
         model = model if model in models else _pick_model(models)
-        print(f"[PREDICT] Using Ollama model: {model} (available: {models})")
+        backend = "OpenCode" if _is_opencode_model(model) else "Ollama"
+        print(f"[PREDICT] Using {backend} model: {model} (available: {models})")
 
-        flat, summary = await _llm_flat_tree(
+        flat, summary, answered_by = await _llm_flat_tree(
             prompt, depth, context, model, constraints, user_sources,
-            external_facts, documents,
+            external_facts, documents, as_of,
         )
         graph_nodes = _assemble_tree(flat, depth, prompt, documents)
         _apply_coupling(graph_nodes)
@@ -1404,7 +1464,10 @@ async def generate_prediction_ollama(
             summary = _fallback_summary(prompt, graph_nodes)
 
         coherence = _compute_coherence(graph_nodes)
-        print(f"[PREDICT] Ollama prediction OK: {len(graph_nodes)} roots, coherence={coherence}")
+        print(
+            f"[PREDICT] {backend} prediction OK: {len(graph_nodes)} roots, "
+            f"coherence={coherence}"
+        )
         return PredictionResult(
             prediction_id=str(uuid.uuid4()),
             prompt_used=prompt,
@@ -1414,12 +1477,12 @@ async def generate_prediction_ollama(
             graph_nodes=graph_nodes,
             context_used=context,
             sources=_citations_from(sources),
-            model_used=model,
+            model_used=answered_by,
             timestamp=time.time(),
         )
 
     except Exception as e:
-        print(f"[PREDICT] Ollama error ({type(e).__name__}: {e}), using mathematical fallback")
+        print(f"[PREDICT] LLM error ({type(e).__name__}: {e}), using mathematical fallback")
         return generate_prediction_fallback(prompt, depth, context, sources)
 
 

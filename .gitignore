@@ -27,6 +27,9 @@ backend/.env
 # ── Local data store ─────────────────────────────
 backend/.data/
 
+# ── Exported artefactos locales ───────────────────────────────────
+psychohistory-medium.html
+
 # ── OS / editor ──────────────────────────────────
 .DS_Store
 Thumbs.db

@@ -45,12 +45,11 @@ most, so magic constants can be prioritised for justification.
 import math
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from .mathutil import clamp01 as _clamp01
+
 _EPS = 1e-12
 _FPMIN = 1e-300
 
-
-def _clamp01(x: float) -> float:
-    return max(0.0, min(1.0, float(x)))
 
 
 def _sigmoid(x: float) -> float:

@@ -8,9 +8,24 @@ becomes a fallback rather than the main line of defence.
 This module builds that schema from the requested depth and validates a parsed
 response against it, so the caller can log when the constraint was violated.
 """
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 TRENDS = ["rising", "stable", "declining", "volatile"]
+
+# Accepted range for an event's year. Shared with predictor, which validates
+# what the model actually emitted against the same bounds: two independent
+# ranges meant a year the schema allowed could still be rejected downstream.
+YEAR_MIN = 2000
+YEAR_MAX = 2200
+
+# Field length caps, applied where records are built rather than in the schema
+# above. A maxLength constraint would make grammar-constrained decoding *fail*
+# on an over-long value instead of truncating it, so the enforcement point is
+# the call site — with one named value each instead of a bare slice repeated
+# across modules.
+TITLE_MAX = 200        # headline / citation title
+DESCRIPTION_MAX = 600  # event body, page excerpt handed to the model
+SNIPPET_MAX = 300      # citation snippet, one-line fact
 
 
 def build_tree_schema(semantic_depth: int, include_actors: bool = True) -> Dict:
@@ -49,7 +64,7 @@ def build_tree_schema(semantic_depth: int, include_actors: bool = True) -> Dict:
         "magnitude": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "trend": {"type": "string", "enum": TRENDS},
         "radiant": {"type": "boolean"},
-        "year": {"type": "integer", "minimum": 2000, "maximum": 2200},
+        "year": {"type": "integer", "minimum": YEAR_MIN, "maximum": YEAR_MAX},
         "date": {"type": "string"},
         "duration": {"type": "string"},
     }
@@ -108,3 +123,36 @@ def validate_flat_tree(parsed: object, semantic_depth: int) -> List[str]:
         if actors is not None and not isinstance(actors, list):
             errors.append(f"event {i}: actors is not a list")
     return errors
+
+
+# Message fragments that identify a problem kind, longest/most specific first.
+# Kept in step with validate_flat_tree() above: a new message needs an entry
+# here or it lands in "other".
+_PROBLEM_KINDS = (
+    "root is not an object",
+    "summary missing or empty",
+    "events is not a list",
+    "events list is empty",
+    "actors is not a list",
+    "bad level",
+    "bad trend",
+    "missing name",
+    "missing description",
+    "is not an object",
+)
+
+
+def summarize_problems(errors: Sequence[str]) -> Dict[str, int]:
+    """Group validation messages by kind, e.g. ``{"missing description": 81}``.
+
+    validate_flat_tree() emits one line per offending event, which at depth 4
+    is hundreds of near-identical messages — the caller logged the first three
+    and the real pattern was invisible. Returning counts lets the log show
+    "81 missing description" on one line, so a genuine problem reads as a
+    signal instead of noise.
+    """
+    counts: Dict[str, int] = {}
+    for err in errors:
+        kind = next((k for k in _PROBLEM_KINDS if k in err), "other")
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts

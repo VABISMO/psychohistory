@@ -3,19 +3,23 @@ import os
 import re
 import time
 import xml.etree.ElementTree as ET
+from datetime import date
 from typing import List, Optional
 from urllib.parse import quote, quote_plus
 
 import httpx
 
 from . import datasources
+from . import llm
 from . import web
 
 # How many of the top-ranked source pages to actually download and read.
 READ_PAGES = 5
 
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-QUERY_MODEL = os.getenv("PSYCHO_QUERY_MODEL", "llama3")
+# Search-query generation goes through the same backend as everything else
+# (services/llm.py), so it follows PSYCHO_LLM_PROVIDER. Set PSYCHO_QUERY_MODEL
+# to pin one model instead of taking the provider default.
+QUERY_MODEL = os.getenv("PSYCHO_QUERY_MODEL") or None
 
 # ---------------------------------------------------------------------------
 # URL extraction from the user's prompt
@@ -53,35 +57,43 @@ _QUERY_CACHE: dict = {}
 _QUERY_CACHE_TTL = 300.0
 
 
-async def _ollama_generate(prompt: str, system: str = "", num_predict: int = 40,
-                           temperature: float = 0.1) -> Optional[str]:
-    """Lightweight Ollama call. Returns the raw response text or None."""
-    payload = {
-        "model": QUERY_MODEL,
-        "prompt": prompt,
-        "stream": False,
-        "keep_alive": "5m",
-        "options": {
-            "temperature": temperature,
-            "num_predict": num_predict,
-            "num_ctx": 1024,
-            "num_thread": 6,
-        },
-    }
-    if system:
-        payload["system"] = system
+async def _llm_generate(prompt: str, system: str = "", num_predict: int = 40,
+                        temperature: float = 0.1) -> Optional[str]:
+    """One short completion for query rewriting, or None on any failure.
+
+    Routed through :func:`llm.generate` so it honours ``PSYCHO_LLM_PROVIDER``.
+    It used to post to Ollama directly and ignore that setting entirely, which
+    meant query generation silently degraded to the naive fallback below
+    whenever Ollama was down — even with OpenCode perfectly healthy.
+
+    Failure is deliberately swallowed: a worse search query is an acceptable
+    outcome, a failed prediction is not, and the caller always has a fallback.
+    """
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(f"{OLLAMA_HOST}/api/generate", json=payload)
-            resp.raise_for_status()
-            return (resp.json().get("response") or "").strip()
+        text, _ = await llm.generate(
+            prompt,
+            QUERY_MODEL,
+            system=system or None,
+            options={
+                "num_predict": num_predict,
+                "temperature": temperature,
+                "num_ctx": 1024,
+                "num_thread": 6,
+            },
+            timeout=30.0,
+        )
+        return text.strip()
     except Exception as e:
-        print(f"[SEARCH] Ollama query-gen failed: {type(e).__name__}")
+        print(f"[SEARCH] query-gen failed: {type(e).__name__}")
         return None
 
 
 def _fallback_query(prompt: str) -> str:
-    """Naive fallback: strip URLs, collapse whitespace. Used when Ollama is down."""
+    """Naive fallback: strip URLs, collapse whitespace.
+
+    Used when no inference backend answers, so query generation never blocks a
+    prediction.
+    """
     text = _URL_RE.sub(" ", prompt or "")
     return re.sub(r"\s+", " ", text).strip() or (prompt or "").strip()
 
@@ -91,7 +103,7 @@ async def generate_search_query(prompt: str) -> str:
 
     This is fully dynamic: no hardcoded verbs, no domain assumptions. The LLM
     sees the prompt and outputs only what Bing should search for. Falls back to
-    a naive URL-strip if Ollama is unreachable.
+    a naive URL-strip when no backend answers.
     """
     cache_key = (prompt or "").strip().lower()
     now = time.time()
@@ -99,7 +111,7 @@ async def generate_search_query(prompt: str) -> str:
     if cached and cached[0] > now:
         return cached[1]
 
-    raw = await _ollama_generate(
+    raw = await _llm_generate(
         f"User prompt:\n{prompt}\n\nSearch query:",
         system=_QUERY_SYSTEM,
         num_predict=40,
@@ -165,6 +177,7 @@ async def _google_news_items(query: str, limit: int = 8) -> List[dict]:
                 "url": link,
                 "snippet": " · ".join(x for x in [source, pub] if x),
                 "source": "NEWS" + (f" · {source}" if source else ""),
+                "published_at": web.parse_rss_date(pub),
             })
         return out
     except Exception as e:
@@ -172,9 +185,68 @@ async def _google_news_items(query: str, limit: int = 8) -> List[dict]:
         return []
 
 
-async def _google_news(query: str, limit: int = 8) -> List[str]:
+def _iso_date(value: str) -> Optional[date]:
+    """Parse a strict ISO date; ``None`` when it is not one.
+
+    Deliberately strict: lexicographic comparison is only valid for ISO
+    strings, and a cutoff we cannot parse ("150 BC", "June 1815") cannot be
+    ordered against publication dates at all — accepting it as text would let
+    a 2026 article through a 480 BC cutoff, because "2026-01-01" < "480 BC".
+    """
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def filter_as_of(items: List[dict], as_of: Optional[str]) -> List[dict]:
+    """Keep only evidence that was publishable on or before ``as_of``.
+
+    This is the contamination guard for point-in-time backtests. Three rules:
+
+    * anything published **after** the cutoff is dropped — a 2026 article about
+      a 2019 election states the outcome, so letting it through would turn a
+      forecast into a recall exercise;
+    * anything **undated** is dropped too, because a source whose publication
+      date we cannot establish is exactly as likely to have been written after
+      the fact as before (Wikipedia and the curated data feeds are the usual
+      offenders);
+    * a cutoff that is **not a valid ISO date** drops everything, since no
+      source can be proven to predate it. Historical cutoffs ("150 BC") take
+      this path, which is correct: none of today's sources existed then.
+
+    ``user`` sources are exempt: a URL the caller supplied explicitly is their
+    own evidence and was chosen deliberately, not something we went and found.
+
+    Returns the input unchanged when ``as_of`` is falsy, so ordinary
+    predictions keep every source they have today.
+    """
+    if not as_of:
+        return items
+    cutoff = _iso_date(as_of)
+
+    kept: List[dict] = []
+    for it in items:
+        # Exempt first: the user's own evidence is a provenance decision, not a
+        # dating one, so it survives even a cutoff we cannot parse.
+        if (it.get("source") or "").strip().upper() == "USER":
+            kept.append(it)
+            continue
+        if cutoff is None:
+            continue
+        published = _iso_date(it.get("published_at") or "")
+        if published is not None and published <= cutoff:
+            kept.append(it)
+    return kept
+
+
+async def _google_news(query: str, limit: int = 8,
+                       as_of: Optional[str] = None) -> List[str]:
+    items = filter_as_of(await _google_news_items(query, limit), as_of)
     out = []
-    for it in await _google_news_items(query, limit):
+    for it in items:
         extra = it["snippet"]
         out.append(f"NEWS: {it['title']}" + (f" ({extra})" if extra else ""))
     return out
@@ -222,7 +294,13 @@ async def _wikipedia_items(query: str, limit: int = 3, lang: str = "es") -> List
         return []
 
 
-async def _wikipedia(query: str, limit: int = 3, lang: str = "es") -> List[str]:
+async def _wikipedia(query: str, limit: int = 3, lang: str = "es",
+                     as_of: Optional[str] = None) -> List[str]:
+    # Encyclopedic pages carry no publication date, so under a point-in-time
+    # cutoff they are indistinguishable from pages written after the outcome.
+    # Dropping them is the conservative choice: less context, no leak.
+    if as_of:
+        return []
     out = []
     for it in await _wikipedia_items(query, limit, lang):
         title = it["title"].split(" (")[0]
@@ -230,23 +308,29 @@ async def _wikipedia(query: str, limit: int = 3, lang: str = "es") -> List[str]:
     return out
 
 
-async def retrieve_context(prompt: str, max_results: int = 10) -> List[str]:
+async def retrieve_context(prompt: str, max_results: int = 10,
+                           as_of: Optional[str] = None) -> List[str]:
     """
     Retrieve real context from the internet: recent news + encyclopedia + curated
     macro sources. Everything is injected into the LLM to ground the predictions.
+
+    ``as_of`` switches on point-in-time mode: only evidence published on or
+    before that ISO date survives (see :func:`filter_as_of`). Encyclopedic
+    context is dropped entirely in that mode because it is undated.
     """
     q = await generate_search_query(prompt)
     user_urls = _extract_urls(prompt)
-    print(f"[SEARCH] Retrieving context for: '{q}' (user_urls={len(user_urls)})")
+    print(f"[SEARCH] Retrieving context for: '{q}' (user_urls={len(user_urls)}"
+          + (f", as_of={as_of}" if as_of else "") + ")")
 
     # Fetch user-provided URLs directly — they are the highest-signal source.
     user_pages_task = web.read_pages(
         [{"url": u} for u in user_urls], limit=len(user_urls) or 1, max_chars=2000
     ) if user_urls else asyncio.sleep(0, result=[])
 
-    news_task = _google_news(q)
-    wiki_es_task = _wikipedia(q, lang="es")
-    wiki_en_task = _wikipedia(q, lang="en")
+    news_task = _google_news(q, as_of=as_of)
+    wiki_es_task = _wikipedia(q, lang="es", as_of=as_of)
+    wiki_en_task = _wikipedia(q, lang="en", as_of=as_of)
     user_pages, news, wiki_es, wiki_en = await asyncio.gather(
         user_pages_task, news_task, wiki_es_task, wiki_en_task
     )
@@ -295,11 +379,15 @@ def _dedupe_sources(items: List[dict]) -> List[dict]:
     return out
 
 
-async def retrieve_sources(prompt: str, max_results: int = 16) -> List[dict]:
+async def retrieve_sources(prompt: str, max_results: int = 16,
+                           as_of: Optional[str] = None) -> List[dict]:
     """Retrieve structured evidence sources (title, url, snippet, source).
 
     Same live sources as :func:`retrieve_context` but returned as records so the
     API can surface per-event citations (ROADMAP section E). Deduped by URL.
+
+    ``as_of`` applies the point-in-time filter (:func:`filter_as_of`) so a
+    retrospective run cannot see evidence published after the cutoff.
     """
     q = await generate_search_query(prompt)
     user_urls = _extract_urls(prompt)
@@ -332,6 +420,10 @@ async def retrieve_sources(prompt: str, max_results: int = 16) -> List[dict]:
         + bing_news_items + bing_web_items + news_items
         + wiki_es_items + wiki_en_items + external_items
     )
+    if as_of:
+        before = len(items)
+        items = filter_as_of(items, as_of)
+        print(f"[SEARCH] point-in-time as_of={as_of}: kept {len(items)}/{before} sources")
     # Rank by keyword overlap with the scenario, then actually open the top
     # pages and replace their snippets with the readable article text.
     qwords = set(_keywords(q))

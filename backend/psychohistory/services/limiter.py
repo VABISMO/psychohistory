@@ -1,5 +1,6 @@
 """
-Load-control mechanisms for a single local inference resource (Ollama on CPU).
+Load-control mechanisms for a single shared inference resource (the local
+Ollama server or the OpenCode service).
 
 - Bottleneck: serialises LLM calls (limited concurrency) and enforces a minimum
   interval between calls so as not to saturate the CPU or cause contention.
@@ -62,8 +63,9 @@ class RateLimiter:
         return max(0.0, self.period - (time.monotonic() - q[0]))
 
 
-# Single shared resource: one inference at a time, with a minimum gap between calls.
-ollama_bottleneck = Bottleneck(concurrency=1, min_interval=0.5)
+# Single shared resource: one inference at a time, with a minimum gap between
+# calls. Guards whichever backend (Ollama or OpenCode) is actually serving.
+inference_bottleneck = Bottleneck(concurrency=1, min_interval=0.5)
 
 # API limits
 predict_limiter = RateLimiter(max_calls=6, period=60.0)  # 6 predictions/min per IP

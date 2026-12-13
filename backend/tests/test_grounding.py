@@ -99,6 +99,33 @@ def test_attribute_citations_no_sources():
     assert ev.citations == []
 
 
+def test_citation_from_record_accepts_published_at():
+    # The bug this exists for: adding published_at to source records made
+    # normalize_citation(**record) raise TypeError and the citation was
+    # silently dropped from every prediction.
+    c = G.citation_from_record({
+        "title": "T", "url": "http://x.test/a", "snippet": "s",
+        "source": "NEWS", "published_at": "2019-01-01",
+    })
+    assert c is not None
+    assert c.published_at == "2019-01-01"
+
+
+def test_citation_from_record_ignores_unknown_keys():
+    # Source records come from several fetchers; a field this function does not
+    # know must cost nothing rather than the whole citation.
+    c = G.citation_from_record({
+        "title": "T", "url": "http://x.test/b", "snippet": "s",
+        "some_future_field": {"nested": True},
+    })
+    assert c is not None
+    assert c.title == "T"
+
+
+def test_citation_from_record_returns_none_when_empty():
+    assert G.citation_from_record({"title": "", "snippet": ""}) is None
+
+
 if __name__ == "__main__":
     tests = [
         (name, fn)

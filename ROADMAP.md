@@ -95,7 +95,7 @@ with *increasing* baseline hazard (a renewal / wearing‑out process).
 - [x] **Ensemble** over models and over LLM samples; aggregate by proper scoring rules. *(log-odds / linear pools + spread; scored by `evaluation/scoreboard`)*
 - [x] **Markov chains / HMMs** for state transitions (regime shifts). *(Markov step/stationary, HMM forward + Viterbi)*
 - [x] Sensitivity analysis: which parameters move the answer most. *(`one_at_a_time`)*
-- [ ] Explicit, documented priors; remove magic constants (or justify them). *(priors documented in `uncertainty.py`; predictor constants still to be revisited)*
+- [ ] Explicit, documented priors; remove magic constants (or justify them). *(priors documented in `uncertainty.py`; `SEMANTIC_MAX_DEPTH`, actor shift and uncertainty strength are now env vars documented in `.env.example`; the `_compute_probability` coefficients remain hand-tuned and uncalibrated — that is the part still outstanding)*
 
 ### E. Grounding & data — **P1**
 
@@ -124,6 +124,11 @@ with *increasing* baseline hazard (a renewal / wearing‑out process).
 
 - [x] **Grammar-constrained / JSON-schema decoding** (GBNF / structured outputs) so output
       is valid by construction; keep the salvage parser only as a fallback. *(`schema.py` + Ollama `format`)*
+- [x] **Second inference backend**: OpenCode, so a prediction can use whatever providers
+      the machine is already configured with and no credential lives in this repo.
+      *(`llm.py` owns routing and model choice; `opencode_provider.py` / `ollama_provider.py`
+      are the two adapters — adding a third means neither editing the predictor nor
+      touching `search.py`, which used to keep its own private Ollama call)*
 - [ ] **Self-consistency** (sample k, vote) and **multi-step / chain-of-thought** planning.
 - [ ] Multi-model **ensemble** and **critique/debate** between models.
 - [x] Better **RAG**: reranking, dedup, chunked evidence. *(attribution/citations pending — see section E)*
@@ -162,8 +167,16 @@ with *increasing* baseline hazard (a renewal / wearing‑out process).
       what actually happened. *(timing backtest in section A; general harness in `backend/evaluation`)*
 - [x] Score with **Brier score**, **log loss**, **calibration curves**, rank histograms.
 - [x] Track lead-time accuracy (predicted date vs actual).
-- [x] Maintain a labelled dataset of resolved events for regression testing. *(30 events)*
+- [x] Maintain a labelled dataset of resolved events for regression testing. *(128 records: 50 contemporary, 28 historical, 50 ancient)*
+- [x] **Point-in-time backtesting**: forecast *as of* a past date with everything
+      published after it removed, so the engine cannot read the answer off the news.
+      *(`backtest/retrospect.py` + `search.filter_as_of`; the model's parametric
+      knowledge cannot be filtered, so reported scores are an upper bound)*
 - [x] Report a scoreboard per model/prompt version. *(`evaluation/scoreboard.py`)*
+- [ ] Fix the residual under-prediction: events that happen still average p≈0.53
+      against a base rate of 0.64 on the ancient set (skill +0.054 vs +0.484
+      contemporary). Likely needs a separate anchor for *contingent* — as opposed
+      to scheduled — events.
 
 ### K. Documentation & whitepaper — **P2**
 
