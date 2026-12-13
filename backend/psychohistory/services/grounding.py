@@ -12,6 +12,7 @@ No I/O and no network here; everything is unit-tested. ``today`` is injectable
 for deterministic tests.
 """
 import calendar
+import inspect
 import re
 from datetime import date, timedelta
 from typing import Dict, List, Optional
@@ -116,8 +117,13 @@ def normalize_citation(
     snippet: str = "",
     source: str = "",
     retrieved_at: Optional[str] = None,
+    published_at: Optional[str] = None,
 ) -> Optional[Citation]:
-    """Build a :class:`Citation`, or ``None`` if there is nothing to show."""
+    """Build a :class:`Citation`, or ``None`` if there is nothing to show.
+
+    Accepts every key a source record carries (it is called with ``**record``),
+    so new fields must be added here too or the call raises TypeError.
+    """
     title = (title or "").strip()
     snippet = (snippet or "").strip()
     if not title and not snippet:
@@ -128,7 +134,22 @@ def normalize_citation(
         snippet=snippet[:300],
         source=(source or "").strip(),
         retrieved_at=retrieved_at or date.today().isoformat(),
+        published_at=(published_at or "").strip(),
     )
+
+
+def citation_from_record(record: dict) -> Optional[Citation]:
+    """:func:`normalize_citation` over a source dict, ignoring unknown keys.
+
+    Source records come from several independent fetchers and each may carry
+    its own fields. Splatting them straight into normalize_citation() raises
+    ``TypeError: unexpected keyword argument`` and the citation is silently
+    dropped — which is exactly what happened when ``published_at`` was added.
+    Keys the signature does not know are skipped instead, so a new field
+    degrades gracefully rather than costing evidence.
+    """
+    allowed = set(inspect.signature(normalize_citation).parameters)
+    return normalize_citation(**{k: v for k, v in record.items() if k in allowed})
 
 
 def _key(c: Citation) -> str:

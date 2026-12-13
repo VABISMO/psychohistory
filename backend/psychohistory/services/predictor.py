@@ -261,10 +261,30 @@ def _attach_grounding(event: Event) -> Event:
 # checked for uniqueness across the whole tree.
 # ---------------------------------------------------------------------------
 
-# Capitalised runs of up to three words — candidate real-world names.
+# Capitalised runs of up to five words — candidate real-world names.
+# Lowercase connectives are allowed *inside* a run, otherwise Spanish names
+# such as "Banco de España" or "Unión General de Trabajadores" were truncated
+# at the article ("Banco"), which reads as nonsense in a headline.
+_CAP_WORD = r"[A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+"
+# Conjunctions are deliberately absent: "y"/"and" joins two separate things
+# rather than forming part of a name, and including them turned "Vox y PP"
+# into a single actor.
+_CONNECTIVE = r"(?:de|del|la|el|los|las|of|the|da|di|van|von)"
 _NAME_SEQ_RE = re.compile(
-    r"\b([A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][\w'’áéíóúñ]+){0,2})\b"
+    rf"\b({_CAP_WORD}(?:\s+(?:{_CONNECTIVE}|{_CAP_WORD}))"
+    rf"(?:\s+(?:{_CONNECTIVE}|{_CAP_WORD})){{0,3}})\b"
 )
+
+# Parenthesised tail of a NEWS line: "(Publisher · date)".
+_PARENS = re.compile(r"\([^)]*\)")
+
+# Leading article of a proper name: "El Partido Popular" -> "Partido Popular".
+_LEADING_ARTICLE = re.compile(r"^(?:El|La|Los|Las|The|Le|Les)\s+")
+
+# Labels injected into the context are upper case with no prose in them
+# ("WIKIPEDIA; GOOGLE NEWS; WORLD BANK"). Requiring at least one lower-case
+# letter keeps them out of the actor pool without a blocklist.
+_HAS_LOWER = re.compile(r"[a-záéíóúñ]")
 
 # News/sentence vocabulary that must never be mistaken for an actor.
 _NAME_STOP = {
@@ -278,6 +298,11 @@ _NAME_STOP = {
     "Court", "Senate", "Congress", "January", "February", "March", "April",
     "June", "July", "August", "September", "October", "November", "December",
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    # Section markers injected into the context by search.py. They are
+    # capitalised multi-word phrases, so without these they matched the name
+    # regex and ended up in the actor pool as if they were people.
+    "User", "Recent", "Encyclopedic", "Available", "Sources", "Wikipedia",
+    "Scenario", "Context", "Pages", "Page",
 }
 
 # A bare person's/party's name used as a headline: exactly two capitalised
@@ -344,13 +369,19 @@ def _child_topic(inherited_topic: str, event_name: str) -> str:
 
 
 def _extract_names(texts: List[str], min_hits: int = 2) -> List[str]:
-    """Real-world names that recur in the texts, most frequent first."""
+    """Real-world names that recur in the texts, most frequent first.
+
+    The stop list is matched case-insensitively: the markers search.py injects
+    ("RECENT NEWS", "WIKIPEDIA") are upper case, and comparing them against a
+    title-case set let every section header into the actor pool.
+    """
+    stops = {w.lower() for w in _NAME_STOP}
     counts: dict = {}
     for text in texts or []:
         for m in _NAME_SEQ_RE.finditer(text or ""):
             seq = m.group(1).strip()
             first = seq.split()[0]
-            if first in _NAME_STOP:
+            if first.lower() in stops:
                 continue
             if len(seq.split()) == 1 and len(seq) < 5:
                 continue
@@ -361,6 +392,63 @@ def _extract_names(texts: List[str], min_hits: int = 2) -> List[str]:
 def _actor_object(name: str) -> Actor:
     role = "leader" if len(name.split()) >= 2 else "institution"
     return Actor(name=name[:120], role=role, influence=round(random.uniform(0.4, 0.8), 2))
+
+
+def _evidence_actors(context: Optional[List[str]],
+                     sources: Optional[List[dict]],
+                     prompt: str = "", limit: int = 8) -> List[str]:
+    """Concrete actor names for the mathematical fallback.
+
+    The fallback used to build its pool from the prompt alone, so a generic
+    lower-case prompt ("dime el futuro de españa") matched no capitalised
+    sequence at all, the pool came back empty, and every templated node fell
+    back to ``_NEUTRAL_ACTOR`` — the whole graph read as "the incumbent" and
+    the summary listed nothing but labels.
+
+    Retrieved evidence already contains the real names (news about Spain names
+    Sánchez, Feijóo, the Banco de España), so they are harvested here and the
+    LLM path's ``_actor_pool`` is no longer the only one that can find them.
+    The prompt leads because it names the subject of the forecast directly.
+    """
+    ordered = _extract_names([prompt], min_hits=1)
+
+    # Publisher strings ("NEWS · El País") are not actors. A name that is part
+    # of one is the outlet, not a person or institution in the scenario.
+    publishers = {(s.get("source") or "").lower() for s in sources or []}
+
+    texts: List[str] = []
+    for line in context or []:
+        if not line:
+            continue
+        # A NEWS line is "NEWS: <headline> (<publisher> · <date>)" — the
+        # parenthetical is the outlet, so it must not become an actor. Only
+        # NEWS lines are touched: WIKIPEDIA lines put the *article title* in
+        # parentheses, which is exactly what we want to keep.
+        if line.startswith("NEWS:"):
+            line = _PARENS.sub(" ", line)
+        # Section headers and all-caps label lines ("WIKIPEDIA; GOOGLE NEWS")
+        # carry no prose, only the names of the feeds themselves.
+        if line.startswith("---") or not _HAS_LOWER.search(line):
+            continue
+        texts.append(line)
+    for s in sources or []:
+        texts.append(f"{s.get('title') or ''} {s.get('snippet') or ''}")
+    if texts:
+        seen = {n.lower() for n in ordered}
+        for name in _extract_names(texts, min_hits=1):
+            name = _LEADING_ARTICLE.sub("", name).strip()
+            key = name.lower()
+            # Skip a longer form of a name already held ("Pedro Sánchez Pérez"
+            # when "Pedro Sánchez" is present): the short form is the one a
+            # headline should use.
+            if (not name or key in seen
+                    or any(key.startswith(a + " ") for a in seen)
+                    or any(key in pub for pub in publishers)):
+                continue
+            ordered.append(name)
+            seen.add(key)
+
+    return ordered[:limit]
 
 
 def _actor_pool(events, documents: Optional[List[str]] = None, prompt: str = "") -> List[str]:
@@ -621,7 +709,7 @@ def _attach_citations(nodes: List[PredictionNode], sources: Optional[List[dict]]
         return
     try:
         citations = [
-            c for c in (grounding_math.normalize_citation(**s) for s in sources) if c
+            c for c in (grounding_math.citation_from_record(s) for s in sources) if c
         ]
         citations = grounding_math.dedupe_citations(citations)
         events = [n.event for n in _flatten_nodes(nodes)]
@@ -685,14 +773,28 @@ def _apply_actor_influence(nodes: List[PredictionNode]) -> None:
 
 
 def _fallback_summary(prompt: str, roots: List[PredictionNode]) -> str:
-    names = [r.event.name for r in roots[:3]]
-    joined = "; ".join(names) if names else "no dominant scenario"
-    return (
-        f"Most plausible trajectory for \"{prompt}\": the model identifies {joined}. "
-        "The probability of a continuation of the current trend is moderate to high, "
-        "with the optimistic branch concentrating around the strongest institutional "
-        "actors and the pessimistic branch around volatility and fragmentation."
-    )
+    """Summary used when the LLM could not produce one.
+
+    The previous version joined the three root *headlines* with semicolons and
+    prefaced them with "the model identifies" — a list of labels rather than a
+    forecast, and with template nodes it repeated the same actor three times.
+    Leading with the highest-probability branch's own description states what
+    actually happens and to whom; the other branches follow as the
+    alternatives, each with its probability so the ranking is readable.
+    """
+    if not roots:
+        return f"No scenario could be produced for \"{prompt}\"."
+
+    ranked = sorted(roots, key=lambda r: -(r.event.probability or 0.0))
+    lines = []
+    for index, node in enumerate(ranked):
+        event = node.event
+        label = "Most likely" if index == 0 else f"{node.branch_type} branch"
+        lines.append(
+            f"{label} ({(event.probability or 0.0):.0%}): "
+            f"{event.description or event.name}"
+        )
+    return " ".join(lines)
 
 
 def _citations_from(sources: Optional[List[dict]]) -> List[Citation]:
@@ -700,7 +802,7 @@ def _citations_from(sources: Optional[List[dict]]) -> List[Citation]:
     if not sources:
         return []
     try:
-        items = [c for c in (grounding_math.normalize_citation(**s) for s in sources) if c]
+        items = [c for c in (grounding_math.citation_from_record(s) for s in sources) if c]
         return grounding_math.dedupe_citations(items)
     except Exception:
         return []
@@ -722,9 +824,13 @@ def _user_source_lines(user_sources: Optional[List[dict]], limit: int = 8) -> Li
 
 
 def generate_prediction_fallback(prompt: str, depth: int, context: List[str], sources: Optional[List[dict]] = None) -> PredictionResult:
-    """Generate a prediction locally with the mathematical model (no Ollama)."""
+    """Generate a prediction locally with the mathematical model (no LLM)."""
     print("[PREDICT] Generating prediction with local mathematical model")
-    graph_nodes = _build_tree(prompt, depth)
+    # Harvest real names from the evidence that was already retrieved: without
+    # this the pool came only from the prompt, which for a generic lower-case
+    # scenario yields nothing and leaves every node saying "the incumbent".
+    pool = _evidence_actors(context, sources, prompt)
+    graph_nodes = _build_tree(prompt, depth, pool=pool or None)
     _apply_coupling(graph_nodes)
     _apply_actor_influence(graph_nodes)
     _attach_citations(graph_nodes, sources)

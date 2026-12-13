@@ -172,6 +172,92 @@ def test_prompt_rules_forbids_empty_descriptions():
     assert "Do not repeat a headline" in source
 
 
+# --- evidence harvesting for the mathematical fallback ------------------------
+# The fallback built its actor pool from the prompt alone, so a generic
+# lower-case scenario ("dime el futuro de españa") matched nothing and every
+# node fell back to NEUTRAL_ACTOR — the whole graph read as "the incumbent".
+
+_GENERIC_CONTEXT = [
+    "USER SCENARIO: dime el futuro de españa",
+    "--- RECENT NEWS (8) ---",
+    "NEWS: Sánchez anuncia elecciones (El País · Wed, 15 Oct 2026)",
+    "NEWS: Feijóo exige la dimisión del Gobierno (ABC · Tue, 14 Oct 2026)",
+    "NEWS: Banco de España revisa el crecimiento (Cinco Días · Mon, 13 Oct)",
+    "--- ENCYCLOPEDIC CONTEXT ---",
+    "WIKIPEDIA (Pedro Sánchez): Pedro Sánchez Pérez-Castejón es un político...",
+    "--- AVAILABLE DATA SOURCES ---",
+    "WIKIPEDIA; GOOGLE NEWS; WORLD BANK",
+]
+
+_GENERIC_SOURCES = [
+    {"title": "Sánchez descarta elecciones", "url": "https://a",
+     "snippet": "Pedro Sánchez, presidente del Gobierno, descartó convocar.",
+     "source": "NEWS · El País"},
+    {"title": "Feijóo critica la política económica", "url": "https://b",
+     "snippet": "Alberto Núñez Feijóo pidió cambiar la hoja de ruta.",
+     "source": "NEWS · ABC"},
+]
+
+
+def test_evidence_actors_finds_real_names_from_retrieval():
+    names = P._evidence_actors(_GENERIC_CONTEXT, _GENERIC_SOURCES,
+                               "dime el futuro de españa")
+    assert "Pedro Sánchez" in names
+    assert "Banco de España" in names
+    # The prompt alone yields nothing here — that was the whole bug.
+    assert P._evidence_actors([], [], "dime el futuro de españa") == []
+
+
+def test_evidence_actors_rejects_labels_and_publishers():
+    names = P._evidence_actors(_GENERIC_CONTEXT, _GENERIC_SOURCES,
+                               "dime el futuro de españa")
+    junk = {"wikipedia", "user scenario", "recent news", "encyclopedic context",
+            "available data sources", "google news", "world bank",
+            "el país", "abc", "cinco días"}
+    assert not {n.lower() for n in names} & junk, names
+
+
+def test_evidence_actors_keeps_full_spanish_names():
+    # "Banco de España" used to truncate to "Banco" because "de" is lower case
+    # and the name regex only accepted capitalised words.
+    names = P._evidence_actors(
+        ["Banco de España sube tipos. Banco de España revisa el crecimiento."],
+        [], "",
+    )
+    assert "Banco de España" in names
+
+
+def test_evidence_actors_does_not_join_alternatives():
+    # Conjunctions were removed from the connectives: "Vox y PP" is two
+    # parties, not one actor.
+    names = P._evidence_actors(["Vox y PP pactan. Vox y PP votan."], [], "")
+    assert "Vox y PP" not in names
+
+
+def test_evidence_actors_prefers_the_short_form_of_a_name():
+    names = P._evidence_actors(
+        ["Pedro Sánchez viaja. Pedro Sánchez viaja. "
+         "Pedro Sánchez Pérez-Castejón viaja."], [], "",
+    )
+    assert "Pedro Sánchez" in names
+    assert "Pedro Sánchez Pérez-Castejón" not in names
+
+
+def test_extract_names_stop_list_is_case_insensitive():
+    # The markers search.py injects are upper case; comparing them against a
+    # title-case set let every section header into the pool.
+    text = "RECENT NEWS here. RECENT NEWS again. WIKIPEDIA page. WIKIPEDIA other."
+    assert P._extract_names([text], min_hits=2) == []
+
+
+def test_fallback_summary_says_what_happens_not_just_labels():
+    summary = P._fallback_summary("scenario", [])
+    assert "No scenario" in summary
+    # The old text opened with "the model identifies <headlines joined by ;>",
+    # which is a list of labels rather than a forecast.
+    assert "the model identifies" not in summary
+
+
 if __name__ == "__main__":
     tests = [
         (name, fn)

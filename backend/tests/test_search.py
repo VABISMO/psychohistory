@@ -123,6 +123,29 @@ def test_filter_as_of_does_not_mutate_the_input():
     assert len(items) == 2
 
 
+def test_filter_as_of_compares_dates_not_strings():
+    # Lexicographic comparison would pass this: "2026-01-01" < "480 BC",
+    # because "2" sorts before "4". A modern article must not survive an
+    # ancient cutoff.
+    items = [_src("2026-01-01")]
+    assert filter_as_of(items, "480 BC") == []
+
+
+def test_filter_as_of_drops_everything_for_an_unparseable_cutoff():
+    # No source can be proven to predate a cutoff we cannot order against,
+    # so the conservative answer is none of them.
+    items = [_src("2018-06-01"), _src("")]
+    assert filter_as_of(items, "June 1815") == []
+    assert filter_as_of(items, "150 BC") == []
+
+
+def test_filter_as_of_accepts_user_sources_even_with_an_unparseable_cutoff():
+    # The exemption is about provenance, not about being able to date things.
+    items = [_src("", source="USER"), _src("2026-01-01")]
+    kept = filter_as_of(items, "150 BC")
+    assert [i["source"] for i in kept] == ["USER"]
+
+
 if __name__ == "__main__":
     tests = [
         (name, fn)

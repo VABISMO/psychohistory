@@ -3,6 +3,7 @@ import os
 import re
 import time
 import xml.etree.ElementTree as ET
+from datetime import date
 from typing import List, Optional
 from urllib.parse import quote, quote_plus
 
@@ -184,10 +185,26 @@ async def _google_news_items(query: str, limit: int = 8) -> List[dict]:
         return []
 
 
+def _iso_date(value: str) -> Optional[date]:
+    """Parse a strict ISO date; ``None`` when it is not one.
+
+    Deliberately strict: lexicographic comparison is only valid for ISO
+    strings, and a cutoff we cannot parse ("150 BC", "June 1815") cannot be
+    ordered against publication dates at all — accepting it as text would let
+    a 2026 article through a 480 BC cutoff, because "2026-01-01" < "480 BC".
+    """
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def filter_as_of(items: List[dict], as_of: Optional[str]) -> List[dict]:
     """Keep only evidence that was publishable on or before ``as_of``.
 
-    This is the contamination guard for point-in-time backtests. Two rules:
+    This is the contamination guard for point-in-time backtests. Three rules:
 
     * anything published **after** the cutoff is dropped — a 2026 article about
       a 2019 election states the outcome, so letting it through would turn a
@@ -195,7 +212,10 @@ def filter_as_of(items: List[dict], as_of: Optional[str]) -> List[dict]:
     * anything **undated** is dropped too, because a source whose publication
       date we cannot establish is exactly as likely to have been written after
       the fact as before (Wikipedia and the curated data feeds are the usual
-      offenders).
+      offenders);
+    * a cutoff that is **not a valid ISO date** drops everything, since no
+      source can be proven to predate it. Historical cutoffs ("150 BC") take
+      this path, which is correct: none of today's sources existed then.
 
     ``user`` sources are exempt: a URL the caller supplied explicitly is their
     own evidence and was chosen deliberately, not something we went and found.
@@ -205,14 +225,19 @@ def filter_as_of(items: List[dict], as_of: Optional[str]) -> List[dict]:
     """
     if not as_of:
         return items
-    cutoff = as_of.strip()
+    cutoff = _iso_date(as_of)
+
     kept: List[dict] = []
     for it in items:
+        # Exempt first: the user's own evidence is a provenance decision, not a
+        # dating one, so it survives even a cutoff we cannot parse.
         if (it.get("source") or "").strip().upper() == "USER":
             kept.append(it)
             continue
-        published = (it.get("published_at") or "").strip()
-        if published and published <= cutoff:
+        if cutoff is None:
+            continue
+        published = _iso_date(it.get("published_at") or "")
+        if published is not None and published <= cutoff:
             kept.append(it)
     return kept
 

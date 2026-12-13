@@ -41,6 +41,11 @@ class Citation(BaseModel):
     snippet: str = Field(default="", description="Short quoted evidence")
     source: str = Field(default="", description="Publisher / origin (e.g. NEWSDATA, WIKIPEDIA)")
     retrieved_at: str = Field(default="", description="ISO date the source was retrieved")
+    published_at: str = Field(
+        default="",
+        description="ISO date the source was published, when known — "
+                    "the basis for point-in-time filtering (as_of)",
+    )
 
 
 
