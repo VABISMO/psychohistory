@@ -102,7 +102,7 @@ harness and its documentation are all in a state worth pinning.
 
 ### Testing
 
-- 322 tests across 18 modules, each runnable standalone exactly as CI invokes
+- 323 tests across 18 modules, each runnable standalone exactly as CI invokes
   them. The workflow's shell was verified against a deliberately failing test
   rather than assumed.
 
