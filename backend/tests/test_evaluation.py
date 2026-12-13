@@ -10,7 +10,7 @@ import tempfile
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from evaluation.dataset import DATASET, by_id
-from evaluation.historical import HISTORICAL, chronological, year_of
+from evaluation.historical import ANCIENT, HISTORICAL, chronological, year_of
 from evaluation import scoreboard as SB
 from evaluation import metrics as M
 
@@ -148,6 +148,41 @@ def test_chronological_catches_bc_string_ordering():
         "as_of": "45 BC", "deadline": "44 BC",
         "resolved_on": None, "outcome": 0,
     })
+
+
+def test_ancient_is_wellformed():
+    """Same contract as HISTORICAL, with its own ordering check."""
+    assert len(ANCIENT) >= 50
+    ids = [r["id"] for r in ANCIENT]
+    assert len(ids) == len(set(ids)), "los id deben ser unicos"
+    for r in ANCIENT:
+        assert {"id", "question", "category", "as_of", "deadline",
+                "resolved_on", "outcome"} <= set(r)
+        assert r["outcome"] in (0, 1)
+        assert chronological(r), f"orden invalido: {r['id']}"
+
+
+def test_ancient_is_deep_and_does_not_overlap_historical():
+    # The point of ANCIENT is the deep past; it must not duplicate the modern
+    # or five-era sets, or a combined run would double-count records.
+    ids = {r["id"] for r in ANCIENT}
+    assert not ids & {r["id"] for r in DATASET}
+    assert not ids & {r["id"] for r in HISTORICAL}
+    questions = {r["question"] for r in ANCIENT}
+    assert not questions & {r["question"] for r in DATASET}
+    assert not questions & {r["question"] for r in HISTORICAL}
+
+
+def test_ancient_has_both_outcomes():
+    outcomes = {r["outcome"] for r in ANCIENT}
+    assert outcomes == {0, 1}
+
+
+def test_contemporary_set_reaches_fifty():
+    # The 100-event run is 50 ancient + 50 contemporary; both must hold their
+    # end of that bargain or the comparison is lopsided.
+    assert len(DATASET) >= 50
+    assert {r["outcome"] for r in DATASET} == {0, 1}
 
 
 if __name__ == "__main__":

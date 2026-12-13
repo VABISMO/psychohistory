@@ -31,10 +31,12 @@ Usage
 
 Datasets
 --------
-``modern``    recent socio-political questions (``evaluation.dataset``)
-``historical`` five eras of human history, from Salamis to the fall of the
-              USSR (``evaluation.historical``)
-``all``       both, concatenated
+``modern``      recent socio-political questions (``evaluation.dataset``) —
+                50 records, the "contemporary past" set
+``historical``  five eras from Salamis to the fall of the USSR
+                (``evaluation.historical``)
+``ancient``     3000-500 BC, deep antiquity (``evaluation.historical.ANCIENT``)
+``all``         every set, concatenated
 """
 from __future__ import annotations
 
@@ -52,7 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from evaluation import metrics
 from evaluation.dataset import DATASET
-from evaluation.historical import HISTORICAL
+from evaluation.historical import ANCIENT, HISTORICAL
 from psychohistory.services import llm
 from psychohistory.services.search import retrieve_context
 
@@ -61,7 +63,13 @@ from psychohistory.services.search import retrieve_context
 # being misread as a probability.
 _NUMBER_PREFIX = re.compile(r"\s*(\d+(?:[.,]\d+)?)")
 
-SETS = {"modern": DATASET, "historical": HISTORICAL, "all": DATASET + HISTORICAL}
+SETS = {
+    "modern": DATASET,
+    "contemporary": DATASET,
+    "historical": HISTORICAL,
+    "ancient": ANCIENT,
+    "all": DATASET + HISTORICAL + ANCIENT,
+}
 
 
 def parse_probability(text: str) -> Optional[float]:
@@ -86,16 +94,28 @@ def parse_probability(text: str) -> Optional[float]:
 
 
 def forecast_prompt(record: dict) -> str:
-    """Outcome-blind question: proposition, window and forecast date only."""
+    """Outcome-blind question: proposition, window and forecast date only.
+
+    Two instructions do the calibration work. The first forbids using later
+    knowledge, which the model follows (it scores ~0.02 on events it plainly
+    knows happened). The second attacks the failure mode the runs actually
+    showed: a systematic -0.25 bias, with events that happened averaging p=0.47
+    against a base rate of 0.64. Left alone the model retreats to a cautious
+    middle value, so it is told to start from the base rate for this *kind* of
+    event and move only as far as the specifics justify.
+    """
     return (
         f"Forecast date: {record['as_of']}. Treat this as the present.\n"
         f"Question: {record['question']}\n"
         f"It counts as true only if it happens on or before "
         f"{record['deadline']}.\n"
-        "Using only what was knowable by the forecast date, and without using "
-        "any later result or outcome even if you are aware of it, answer with "
-        "ONE number between 0 and 1 — the probability the question is true. "
-        "No units, no explanation, no other text."
+        "Use only what was knowable by the forecast date, and do not use any "
+        "later result or outcome even if you are aware of it.\n"
+        "Before choosing a number, weigh the base rate: how often does this "
+        "kind of event actually happen? Start there and move only as far as "
+        "the specifics justify — do not retreat to a cautious middle value.\n"
+        "Answer with ONE number between 0 and 1, written as the first and "
+        "only thing in your reply. No units, no explanation, no other text."
     )
 
 
