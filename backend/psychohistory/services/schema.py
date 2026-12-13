@@ -8,7 +8,7 @@ becomes a fallback rather than the main line of defence.
 This module builds that schema from the requested depth and validates a parsed
 response against it, so the caller can log when the constraint was violated.
 """
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Sequence
 
 TRENDS = ["rising", "stable", "declining", "volatile"]
 

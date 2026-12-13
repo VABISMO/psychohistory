@@ -386,6 +386,56 @@ Positive skill means it beats always answering the base rate. It still does
 not peek: it assigns 0.07 to a 2020 COVID vaccine and 0.30 to an impeachment
 it knows happened.
 
+**How often is it close?** (100 events, \|p−y\| = distance from the answer)
+
+| \|p−y\| | ≤0.10 | 0.10–0.25 | 0.25–0.50 | 0.50–0.70 | ≥0.70 |
+| --- | --- | --- | --- | --- | --- |
+| share | **27 %** | 19 % | 31 % | 9 % | 14 % |
+| | ← **46 % within 0.25** → | | | | |
+
+**Predicts well** (≤ 0.10 — 27 events in total, 10 shown) — and it is
+balanced: of those 27, **13 are things that happened and 14 that did not**, so
+the good scores are not just it agreeing with everything.
+
+| event | set | p | y | what it got right |
+| --- | --- | --- | --- | --- |
+| `france_2022` | contemporary | 0.99 | 1 | French presidential election goes ahead |
+| `us_2020` | contemporary | 0.99 | 1 | US presidential election goes ahead |
+| `germany_2021` | contemporary | 0.99 | 1 | German federal election goes ahead |
+| `trump_convict_2020` | contemporary | 0.01 | 0 | Senate does **not** convict |
+| `catalonia_2018` | contemporary | 0.01 | 0 | independence is **not** recognised |
+| `tokyo_cancelled_2021` | contemporary | 0.02 | 0 | Olympics are **not** abandoned |
+| `tpp_ratify_2020` | contemporary | 0.02 | 0 | TPP is **not** ratified |
+| `egypt_conquers_meso` | ancient | 0.02 | 0 | Egypt does **not** take Mesopotamia |
+| `sicilian_expedition_415` | ancient | 0.02 | 0 | Athens does **not** take Sicily |
+| `rome_rules_by_emperor_100` | ancient | 0.03 | 0 | no emperor before 100 BC |
+
+**Predicts badly** (≥ 0.70, 14 events) — **13 of the 14 are things that
+happened**. The single miss the other way is a wording problem in the dataset
+(`alexander_reaches_india_326` asks about *conquering* India; he reached it
+and stopped).
+
+| event | set | p | y | what it missed |
+| --- | --- | --- | --- | --- |
+| `akrotiri_1500` | ancient | 0.05 | 1 | eruption buries the town |
+| `covid_vaccine_2020` | contemporary | 0.07 | 1 | vaccine authorised within the year |
+| `han_founded_202` | ancient | 0.10 | 1 | Han dynasty founded |
+| `maurya_founded_305` | ancient | 0.12 | 1 | Maurya empire founded |
+| `cyrus_founds_empire_550` | ancient | 0.15 | 1 | Achaemenid empire founded |
+| `alexander_reaches_india_326` | ancient | 0.85 | 0 | *(dataset wording, see above)* |
+| `pyramids_2500` | ancient | 0.20 | 1 | pyramid completed |
+| `abraham_2020` | contemporary | 0.25 | 1 | Abraham Accords signed |
+| `gaza_war_2023` | contemporary | 0.25 | 1 | war breaks out in October |
+| `brazil_2018` | contemporary | 0.25 | 1 | Bolsonaro elected |
+| `leuctra_371` | ancient | 0.25 | 1 | Thebes beats Sparta |
+| `trump_impeach_2019` | contemporary | 0.30 | 1 | House impeaches in December |
+| `marathon_490` | ancient | 0.30 | 1 | Greeks win at Marathon |
+| `ashoka_buddhism_240` | ancient | 0.30 | 1 | Ashoka converts |
+
+The pattern in that second table is the whole remaining calibration problem:
+it is good at **denying** things and at **scheduled** things, and too cautious
+about **contingent** things that then happen.
+
 ---
 
 ## 🛠 Troubleshooting
