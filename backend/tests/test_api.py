@@ -133,6 +133,19 @@ def test_version_is_consistent_across_sources():
         f"package.json {package['version']} != {__version__}"
     )
 
+    # The CLI is published to PyPI under its own pyproject; it must carry the
+    # same number or `pip install psychohistory-cli` and the API disagree.
+    cli_pyproject = (root / "cli" / "pyproject.toml").read_text()
+    cli_version = re.search(r'^version\s*=\s*"([^"]+)"', cli_pyproject, re.M)
+    assert cli_version, "cli/pyproject.toml has no version"
+    assert cli_version.group(1) == __version__, (
+        f"cli/pyproject.toml {cli_version.group(1)} != {__version__}"
+    )
+    cli_init = (root / "cli" / "src" / "psychohistory_cli" / "__init__.py").read_text()
+    assert f'__version__ = "{__version__}"' in cli_init, (
+        f"psychohistory_cli.__version__ != {__version__}"
+    )
+
     changelog = (root / "CHANGELOG.md").read_text()
     assert re.search(rf"^## \[{re.escape(__version__)}\]", changelog, re.M), (
         f"CHANGELOG has no heading for {__version__}"

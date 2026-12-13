@@ -233,6 +233,45 @@ Both start backend + frontend in the background and log to `.logs/`.
 
 ---
 
+## 💻 Console client
+
+`psychohistory-cli` runs the same engine from a terminal. It installs from PyPI
+with **no dependencies** — it speaks HTTP through the standard library:
+
+```bash
+pip install psychohistory-cli
+```
+
+It talks to a running backend (see [Quickstart](#-quickstart)):
+
+```console
+$ psychohistory health
+  status    online
+  ready     yes
+  ● opencode
+  ○ ollama
+
+$ psychohistory predict "Spain snap general election 29 November 2026" --depth 3
+$ psychohistory models
+$ psychohistory predictions --limit 5
+$ psychohistory show 97dda917-301a-4970-ab00-f1dca71f5568
+```
+
+| Command        | What it does                                  |
+| -------------- | --------------------------------------------- |
+| `predict`      | generate a branching forecast tree            |
+| `models`       | every model, grouped by provider              |
+| `health`       | backend status and which inference backends answer |
+| `predictions`  | recent predictions, newest first              |
+| `show <id>`    | one prediction in full                        |
+
+`--json` prints the raw payload and nothing else, so it is safe to pipe. Set
+`PSYCHO_HOST` (default `http://localhost:8000`) or pass `--host` to reach another
+backend. Exit codes: `0` success, `1` failure, `130` interrupt. Full reference in
+[`cli/README.md`](cli/README.md).
+
+---
+
 ## 🏭 Production
 
 Build once, serve optimized:
@@ -509,8 +548,21 @@ psychohistory/
 │       ├── app/paper/page.tsx       # whitepaper
 │       ├── components/prediction-graph.tsx
 │       └── lib/api.ts
+├── cli/                       # PyPI package: psychohistory-cli
+│   ├── src/psychohistory_cli/
+│   │   ├── cli.py             # subcommands, argparse, HTTP via urllib
+│   │   └── banner.py          # figlet art, width-adaptive
+│   ├── tests/                 # 23 offline tests (HTTP stubbed)
+│   ├── pyproject.toml
+│   └── README.md
+├── scripts/
+│   └── release.py             # bump the version everywhere, then tag
+├── .github/workflows/
+│   ├── ci.yml                 # backend + CLI tests, package build, frontend
+│   └── publish.yml            # build and publish to PyPI on a v* tag
 ├── start.sh                     # development launcher
 ├── start-prod.sh                # production launcher (build + serve)
+├── CHANGELOG.md
 ├── ROADMAP.md                   # future development checklist
 └── README.md
 ```

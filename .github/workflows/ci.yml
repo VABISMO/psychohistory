@@ -49,6 +49,17 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Run CLI tests
+        working-directory: cli
+        run: python -m pytest tests -q
+
+      - name: Build the CLI package
+        # A release that does not build is not a release; this catches
+        # pyproject/readme/package-layout mistakes before tagging.
+        run: |
+          python -m pip install --quiet build
+          python -m build --outdir /tmp/dist cli
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:

@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-13
+
+### Added
+
+**Console client**
+
+- **`psychohistory-cli`**, published to PyPI: `predict`, `models`, `health`,
+  `predictions` and `show`, with a figlet-style banner and an adaptive width so
+  the art never wraps. **Zero dependencies** — it speaks HTTP through `urllib`,
+  so `pip install psychohistory-cli` pulls nothing but Python.
+- **`--json`** prints the payload and nothing else, so a forecast can be piped
+  into `jq` without the prose around it.
+- `--as-of` for point-in-time forecasts: only evidence published on or before
+  the date is used, so a retrospective run cannot read the answer.
+
+**Release automation**
+
+- **`.github/workflows/publish.yml`**: builds the distribution, runs
+  `twine check`, verifies the `v*` tag matches `cli/pyproject.toml` and
+  publishes with `pypa/gh-action-pypi-publish`. The API token lives in a
+  repository secret and is never written to this repository.
+- **`scripts/release.py`** bumps the version in all six places it is recorded
+  (backend, frontend, both CLI files, the lock file and this changelog) in one
+  command, and can run the suites, commit and tag behind `--test --commit --tag`.
+- The backend's version-consistency test now also asserts the CLI's two version
+  sources agree, so a drifted release fails CI rather than shipping.
+
+### Fixed
+
+- The banner overflowed terminals narrower than the art; it now picks the widest
+  face that fits and drops the art entirely below ~67 columns rather than
+  wrapping it into a smear.
+- `--json` on `predict` emitted banner and status prose before the payload,
+  which broke `json.loads` on the output.
+
 ## [1.0.0] - 2026-12-13
 
 First tagged release. The engine, its two inference backends, its evaluation
