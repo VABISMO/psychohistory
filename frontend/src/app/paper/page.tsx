@@ -70,7 +70,7 @@ export default function PaperPage() {
               A hybrid mathematical–LLM engine for grounded socio-political forecasting
             </p>
             <p className="mt-4 text-xs text-muted-foreground">
-              Future Graph Dynamics · Version 1.0 · {YEAR}
+              Future Graph Dynamics · Version 1.1 · {YEAR}
             </p>
           </header>
 

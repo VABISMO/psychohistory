@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "psychohistory-cli"
+version = "1.1.0"
+description = "Console client for Psychohistory · Future Graph Dynamics, a hybrid mathematical–LLM engine for grounded socio-political forecasting."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "CC-BY-NC-4.0"
+license-files = ["LICENSE"]
+authors = [{ name = "VABISMO" }]
+keywords = [
+    "forecasting",
+    "scenario-planning",
+    "psychohistory",
+    "asimov",
+    "llm",
+    "political-forecasting",
+    "backtesting",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "License :: Other/Proprietary License",
+    "Natural Language :: English",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Typing :: Typed",
+]
+# Deliberately empty: the client speaks HTTP through urllib, so installing it
+# pulls nothing but Python. A console tool that drags in a dependency tree to
+# print a banner would be a poor trade.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/VABISMO/psychohistory"
+Repository = "https://github.com/VABISMO/psychohistory"
+Issues = "https://github.com/VABISMO/psychohistory/issues"
+Changelog = "https://github.com/VABISMO/psychohistory/blob/main/CHANGELOG.md"
+
+[project.scripts]
+psychohistory = "psychohistory_cli.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/psychohistory_cli"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/psychohistory_cli", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

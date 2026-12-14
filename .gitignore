@@ -13,6 +13,10 @@ frontend/out/
 frontend/build/
 *.tsbuildinfo
 
+# ── Python packaging artefacts ────────────────────
+dist/
+build/
+
 # ── Secrets & environment ────────────────────────
 .env
 .env.local
@@ -26,9 +30,6 @@ backend/.env
 
 # ── Local data store ─────────────────────────────
 backend/.data/
-
-# ── Exported artefactos locales ───────────────────────────────────
-psychohistory-medium.html
 
 # ── OS / editor ──────────────────────────────────
 .DS_Store
